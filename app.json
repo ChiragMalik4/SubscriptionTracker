@@ -1,11 +1,12 @@
 {
   "expo": {
-    "name": "subtrack",
+    "name": "SubTrack",
     "slug": "subtrack",
-    "version": "1.0.0",
+    "version": "0.1.0",
+    "scheme": "subtrack",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true
     },
@@ -18,8 +19,9 @@
       },
       "predictiveBackGestureEnabled": false
     },
-    "web": {
-      "favicon": "./assets/favicon.png"
+    "plugins": ["expo-router", "expo-status-bar"],
+    "experiments": {
+      "typedRoutes": true
     }
   }
 }
