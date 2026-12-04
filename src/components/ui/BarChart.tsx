@@ -15,8 +15,8 @@ type BarChartProps = {
 };
 
 /**
- * Minimal View-based bar chart. Static/presentational only; richer charts (lines, donuts)
- * arrive with real data in Phase 4.
+ * Minimal View-based bar chart (no chart library). Bars scale to the largest value; an all-zero
+ * series draws minimum-height bars. Labels may repeat (e.g. narrow month initials).
  */
 export function BarChart({ data, highlightIndex, height = 96, showLabels = true }: BarChartProps) {
   const styles = useThemedStyles(createStyles);
@@ -28,7 +28,7 @@ export function BarChart({ data, highlightIndex, height = 96, showLabels = true 
       {data.map((datum, index) => {
         const isHighlighted = index === highlighted;
         return (
-          <View key={datum.label} style={styles.column}>
+          <View key={index} style={styles.column}>
             <View style={[styles.track, { height }]}>
               <View
                 style={[

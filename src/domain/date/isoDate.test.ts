@@ -5,9 +5,11 @@ import {
   daysBetween,
   daysInMonth,
   formatIsoDate,
+  formatIsoMonth,
   isIsoDate,
   isLeapYear,
   monthBounds,
+  monthSpan,
   monthsBetween,
   toIsoDate,
   toLocalDate,
@@ -143,5 +145,34 @@ describe('formatIsoDate', () => {
   it('formats for display without time-zone shifts', () => {
     expect(formatIsoDate('2026-04-07', 'en-IN')).toBe('7 Apr 2026');
     expect(formatIsoDate('2026-12-31', 'en-IN')).toBe('31 Dec 2026');
+  });
+});
+
+describe('monthSpan', () => {
+  it('is the whole month containing the date when months is 1', () => {
+    expect(monthSpan('2026-02-14', 1)).toEqual({ start: '2026-02-01', end: '2026-02-28' });
+    expect(monthSpan('2024-02-29', 1)).toEqual({ start: '2024-02-01', end: '2024-02-29' });
+  });
+
+  it('spans whole calendar months ending with the month containing the date', () => {
+    expect(monthSpan('2026-03-31', 3)).toEqual({ start: '2026-01-01', end: '2026-03-31' });
+    expect(monthSpan('2026-02-10', 12)).toEqual({ start: '2025-03-01', end: '2026-02-28' });
+  });
+
+  it('crosses year boundaries', () => {
+    expect(monthSpan('2026-01-15', 3)).toEqual({ start: '2025-11-01', end: '2026-01-31' });
+  });
+
+  it('rejects a non-positive or fractional month count', () => {
+    expect(() => monthSpan('2026-01-15', 0)).toThrow(RangeError);
+    expect(() => monthSpan('2026-01-15', 1.5)).toThrow(RangeError);
+  });
+});
+
+describe('formatIsoMonth', () => {
+  it('formats the month name in the given locale without shifting across time zones', () => {
+    expect(formatIsoMonth('2026-01-01', 'en-IN')).toBe('Jan');
+    expect(formatIsoMonth('2026-12-31', 'en-IN')).toBe('Dec');
+    expect(formatIsoMonth('2026-03-15', 'en-IN', 'narrow')).toBe('M');
   });
 });

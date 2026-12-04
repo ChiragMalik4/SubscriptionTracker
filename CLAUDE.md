@@ -32,18 +32,19 @@ Windows: dev dependencies need the separator: `npx expo install <pkg> "--" --dev
 
 Layered; dependencies point **downward only**:
 
-| Layer    | Path                      | Responsibility                                                                              | May import                               |
-| -------- | ------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| Routes   | `src/app/`                | Expo Router screens/layouts. Thin: read params, render a feature screen. No business logic. | everything below                         |
-| Features | `src/features/<feature>/` | Feature UI (`components/`, `screens/`) and view logic (`hooks/`)                            | components, store, domain, config, theme |
-| UI kit   | `src/components/ui/`      | Reusable, domain-agnostic primitives (`components/navigation/` holds the tab bar)           | theme                                    |
-| Theme    | `src/theme/`              | Design tokens (DESIGN_SPEC.md), `ThemeProvider`, `useTheme` / `useThemedStyles`             | nothing app-specific                     |
-| State    | `src/store/`              | Zustand stores; actions call repositories                                                   | data, domain                             |
-| Domain   | `src/domain/`             | Pure TypeScript types and business rules                                                    | **nothing** framework-related            |
-| Data     | `src/data/`               | Storage adapters, repositories, persisted-data schemas, migrations                          | domain                                   |
-| Config   | `src/config/`             | App-wide constants/defaults                                                                 | domain (types only)                      |
+| Layer    | Path                      | Responsibility                                                                              | May import                                    |
+| -------- | ------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| Routes   | `src/app/`                | Expo Router screens/layouts. Thin: read params, render a feature screen. No business logic. | everything below                              |
+| Features | `src/features/<feature>/` | Feature UI (`components/`, `screens/`) and view logic (`hooks/`)                            | components, lib, store, domain, config, theme |
+| Lib      | `src/lib/`                | Shared app helpers: formatters bound to currency/locale (`format.ts`), generic hooks        | domain, config (never features/UI/store)      |
+| UI kit   | `src/components/ui/`      | Reusable, domain-agnostic primitives (`components/navigation/` holds the tab bar)           | theme                                         |
+| Theme    | `src/theme/`              | Design tokens (DESIGN_SPEC.md), `ThemeProvider`, `useTheme` / `useThemedStyles`             | nothing app-specific                          |
+| State    | `src/store/`              | Zustand stores; actions call repositories                                                   | data, domain                                  |
+| Domain   | `src/domain/`             | Pure TypeScript types and business rules                                                    | **nothing** framework-related                 |
+| Data     | `src/data/`               | Storage adapters, repositories, persisted-data schemas, migrations                          | domain                                        |
+| Config   | `src/config/`             | App-wide constants/defaults                                                                 | domain (types only)                           |
 
-Rules (domain/data/store boundaries and storage access are enforced by ESLint `no-restricted-imports`):
+Rules (domain/data/store/lib boundaries and storage access are enforced by ESLint `no-restricted-imports`):
 
 - `domain/` is pure: no React, React Native, Expo, or I/O. This is where tests concentrate.
 - UI never touches storage directly: UI → hook → store → repository → storage adapter.
@@ -67,6 +68,7 @@ src/
 │   └── navigation/         # TabBar (custom bottom tab bar)
 ├── config/
 │   └── app.config.ts       # Currency (INR) and locale (en-IN) defaults
+├── lib/                    # format.ts (money, displayDate, monthLabel, relativeDays), hooks/useToday
 ├── data/
 │   ├── storage/            # KeyValueStorage interface, AsyncStorage + in-memory adapters
 │   ├── persistence/        # migrate(): versioned-data migration runner
@@ -79,13 +81,15 @@ src/
 ├── features/
 │   ├── subscriptions/      # screens/ (list, add, details, edit), components/ (form, row), hooks/,
 │   │                       # form/ (form Zod schema + validation), subscriptionList.ts, labels.ts
-│   └── home/ insights/ settings/                   # screens/, components/ (home/insights: sampleData.ts)
+│   ├── home/               # screens/, components/ (StatCard), hooks/useDashboard, dashboard.ts (view model)
+│   ├── insights/           # screens/, hooks/useInsights, insights.ts (ranges + view model)
+│   └── settings/           # screens/
 ├── store/                  # subscriptionStore (factory, testable) + useSubscriptionStore (app instance)
 ├── test/                   # Test-only: fixtures, renderWithProviders
 └── theme/                  # colors, spacing, shape (radius/elevation), typography, fonts, ThemeProvider
 ```
 
-Planned additions: `components/form/`, `lib/`.
+Planned additions: `components/form/`.
 
 ### Theme & UI rules
 
@@ -94,7 +98,8 @@ Planned additions: `components/form/`, `lib/`.
   with `createStyles` defined at module scope, and the `Text` variants (`display`, `h1`–`h3`, `body`, `bodySmall`, `caption`).
 - Icons: Ionicons only, through `<Icon>`; outline glyphs, filled for the selected tab.
 - Appearance preference (System/Light/Dark) lives in `ThemeProvider` memory until Settings persistence (Phase 7).
-- `features/{home,insights}/sampleData.ts` is Phase 1 design-preview data; replace it with store data in Phase 4.
+- Trend pills use `ChangeBadge` (a fall is good for spending → success tone). Charts are the View-based
+  `BarChart`/`ProgressBar`: no chart library.
 - Tab screens use `<Screen>` defaults; stack screens (native header) use `edges={['left','right','bottom']}`,
   forms add `keyboardAvoiding` (behavior `padding` on both platforms: Android is edge-to-edge, so the window
   never resizes for the keyboard) plus `keyboardVerticalOffset={useHeaderHeight()}` under a native header — see
@@ -147,8 +152,24 @@ Planned additions: `components/form/`, `lib/`.
   `features/subscriptions/form/subscriptionForm.schema.ts`; the persisted-record schema stays in `data/`.
   Shared limits (`SUBSCRIPTION_NAME_MAX_LENGTH`, `SUBSCRIPTION_NOTES_MAX_LENGTH`) live in the domain.
 - **Notes**: forms always submit `notes` as a string; an empty string clears stored notes.
-- **Display**: dates via `formatIsoDate(date, locale)` ("7 Apr 2026"); native pickers convert with
-  `toLocalDate` / `toIsoDate`. Feature helpers in `features/subscriptions/labels.ts` bind currency/locale.
+- **Display**: dates via `formatIsoDate(date, locale)` ("7 Apr 2026"), months via `formatIsoMonth`; native pickers
+  convert with `toLocalDate` / `toIsoDate`. `@/lib/format` binds currency/locale (`money`, `displayDate`,
+  `monthLabel`, `relativeDays`); `features/subscriptions/labels.ts` keeps subscription labels and choice lists.
+- **Today**: `useToday()` (`@/lib/hooks`) rolls over at local midnight and re-reads on app foreground. Screen
+  tests mock it (`jest.mock('@/lib/hooks/useToday', ...)`) for deterministic dates.
+- **Two spending measures — never mix them**: _normalised_ spend (`recurringSpend`: "Your monthly spend", a
+  smoothed average across cycles) and _actual charges_ on billing dates (`chargesInRange`, `monthlyCharges`,
+  `chargesByCategory`: bars, month-over-month badge, Insights totals and categories). Percent changes come from
+  `percentChange` (null when the previous value is 0 → no badge); category shares are never computed on a zero
+  total.
+- **Date ranges** are whole calendar months ending with and **including the current month** (1st to last day,
+  so charges still due later this month count): `monthSpan(today, n)`. Insights ranges: This month (1),
+  3 months (3), 12 months (12). Comparisons use the same number of whole months immediately before
+  (`rangePeriods`). Home compares this calendar month with the previous one.
+- **Historical data is reconstructed, not recorded**: past charges are recomputed from today's records. There is
+  no `cancelledAt` or price history, so a cancelled subscription vanishes from past months, an edited amount or
+  anchor rewrites past months, and nothing before a subscription's anchor date is counted. A real history needs
+  a `cancelledAt` / price-change record (data-version migration) — out of scope until then.
 - **Hydration**: `useHydrateSubscriptions()` in the root layout loads saved subscriptions once at startup.
 - **Store**: mutations are pessimistic (persist, then update state) and reject with the error also kept in
   `error`. Tests create isolated stores with `createSubscriptionStore(repository)` + in-memory storage.
@@ -200,7 +221,7 @@ Planned additions: `components/form/`, `lib/`.
 - [ ] Phase 1 — Foundation: theme tokens (light/dark), UI primitives, tab navigation shell
 - [ ] Phase 2 — Domain & data: types, billing math, storage adapter, repositories, Zustand stores, migrations
 - [ ] Phase 3 — Subscription CRUD: forms + validation, list, details, categories
-- [ ] Phase 4 — Dashboard & insights: totals, upcoming payments, category breakdowns
+- [x] Phase 4 — Dashboard & insights: totals, upcoming payments, category breakdowns
 - [ ] Phase 5 — Search, filter, sort
 - [ ] Phase 6 — Reminders (expo-notifications, development build)
 - [ ] Phase 7 — Settings: currency, theme, default reminder, JSON export/import, clear data

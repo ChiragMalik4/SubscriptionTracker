@@ -17,12 +17,13 @@ import {
 import { BILLING_CYCLE_LABELS, nextBillingDate, normalizeCost } from '@/domain/billing/billing';
 import { daysBetween } from '@/domain/date/isoDate';
 import { CATEGORY_LABELS } from '@/domain/subscription/subscription';
+import { displayDate, money, relativeDays } from '@/lib/format';
+import { useToday } from '@/lib/hooks/useToday';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
 import { useSubscription } from '../hooks/useSubscription';
-import { useToday } from '../hooks/useToday';
-import { displayDate, money, pricePerCycle, relativeDays } from '../labels';
+import { pricePerCycle } from '../labels';
 
 const STACK_EDGES: readonly Edge[] = ['left', 'right', 'bottom'];
 

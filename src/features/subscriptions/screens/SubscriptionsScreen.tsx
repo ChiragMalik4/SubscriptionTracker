@@ -12,11 +12,11 @@ import {
   ScreenHeader,
   Text,
 } from '@/components/ui';
+import { useToday } from '@/lib/hooks/useToday';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
 import { SubscriptionListItem } from '../components/SubscriptionListItem';
-import { useToday } from '../hooks/useToday';
 import {
   countByStatus,
   filterAndSortSubscriptions,

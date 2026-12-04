@@ -1,4 +1,12 @@
-import { chargesInRange, recurringSpend, spendByCategory, upcomingRenewals } from './spending';
+import {
+  chargesByCategory,
+  chargesInRange,
+  monthlyCharges,
+  percentChange,
+  recurringSpend,
+  spendByCategory,
+  upcomingRenewals,
+} from './spending';
 import { type Subscription } from './subscription.types';
 
 function sub(overrides: Partial<Subscription> & Pick<Subscription, 'id'>): Subscription {
@@ -108,5 +116,102 @@ describe('upcomingRenewals', () => {
       'Alpha',
       'Bravo',
     ]);
+  });
+});
+
+describe('monthlyCharges', () => {
+  it('returns one total per calendar month, oldest first, ending with the given month', () => {
+    expect(monthlyCharges(all, '2026-03-10', 3)).toEqual([
+      { month: '2026-01-01', amount: 64900 + 7500 },
+      { month: '2026-02-01', amount: 64900 + 7500 },
+      { month: '2026-03-01', amount: 64900 + 7500 },
+    ]);
+  });
+
+  it('shows yearly charges only in their billing month and nothing before the anchor', () => {
+    const totals = monthlyCharges(all, '2026-07-01', 9).map((m) => [m.month, m.amount]);
+    expect(totals).toEqual([
+      ['2025-11-01', 0],
+      ['2025-12-01', 0],
+      ['2026-01-01', 72400],
+      ['2026-02-01', 72400],
+      ['2026-03-01', 72400],
+      ['2026-04-01', 72400],
+      ['2026-05-01', 72400],
+      ['2026-06-01', 72400 + 120000],
+      ['2026-07-01', 72400],
+    ]);
+  });
+
+  it('keeps month-end anchors on the last day of short months (one charge each month)', () => {
+    const endOfMonth = sub({ id: 'eom', amount: 1000, anchorDate: '2026-01-31' });
+    expect(monthlyCharges([endOfMonth], '2026-04-30', 4).map((m) => m.amount)).toEqual([
+      1000, 1000, 1000, 1000,
+    ]);
+  });
+
+  it('counts 4 or 5 weekly charges per month and ignores cancelled subscriptions', () => {
+    const weekly = sub({ id: 'w', amount: 1000, billingCycle: 'weekly', anchorDate: '2026-01-05' });
+    // Mondays: Feb 2/9/16/23, Mar 2/9/16/23/30.
+    expect(monthlyCharges([weekly, gym], '2026-03-01', 2).map((m) => m.amount)).toEqual([
+      4000, 5000,
+    ]);
+  });
+
+  it('agrees with chargesInRange over the same months', () => {
+    const series = monthlyCharges(all, '2026-12-01', 12);
+    const sum = series.reduce((total, m) => total + m.amount, 0);
+    expect(sum).toBe(chargesInRange(all, '2026-01-01', '2026-12-31'));
+  });
+});
+
+describe('chargesByCategory', () => {
+  it('splits actual charges in the range by category, largest first', () => {
+    const june = chargesByCategory(all, '2026-06-01', '2026-06-30');
+    const total = 120000 + 64900 + 7500;
+    expect(june).toEqual([
+      { category: 'utilities', amount: 120000, share: 120000 / total },
+      { category: 'entertainment', amount: 64900, share: 64900 / total },
+      { category: 'cloud', amount: 7500, share: 7500 / total },
+    ]);
+  });
+
+  it('adds up to chargesInRange, with shares summing to 1', () => {
+    const entries = chargesByCategory(all, '2026-01-01', '2026-12-31');
+    expect(entries.reduce((sum, e) => sum + e.amount, 0)).toBe(
+      chargesInRange(all, '2026-01-01', '2026-12-31'),
+    );
+    expect(entries.reduce((sum, e) => sum + e.share, 0)).toBeCloseTo(1);
+  });
+
+  it('leaves out categories without charges and cancelled subscriptions', () => {
+    // Feb: no yearly renewal; gym (health) is cancelled.
+    expect(chargesByCategory(all, '2026-02-01', '2026-02-28').map((e) => e.category)).toEqual([
+      'entertainment',
+      'cloud',
+    ]);
+  });
+
+  it('returns no entries (never NaN shares) when nothing was charged', () => {
+    expect(chargesByCategory(all, '2025-12-01', '2025-12-31')).toEqual([]);
+    const free = sub({ id: 'free', amount: 0 });
+    expect(chargesByCategory([free], '2026-02-01', '2026-02-28')).toEqual([]);
+    expect(chargesByCategory([], '2026-02-01', '2026-02-28')).toEqual([]);
+  });
+});
+
+describe('percentChange', () => {
+  it('is the rounded change relative to the previous value', () => {
+    expect(percentChange(110, 100)).toBe(10);
+    expect(percentChange(88, 100)).toBe(-12);
+    expect(percentChange(100, 100)).toBe(0);
+    expect(percentChange(0, 100)).toBe(-100);
+    expect(percentChange(1, 3)).toBe(-67);
+    expect(Object.is(percentChange(996, 1000), 0)).toBe(true);
+  });
+
+  it('is null when there is nothing to compare against', () => {
+    expect(percentChange(500, 0)).toBeNull();
+    expect(percentChange(0, 0)).toBeNull();
   });
 });

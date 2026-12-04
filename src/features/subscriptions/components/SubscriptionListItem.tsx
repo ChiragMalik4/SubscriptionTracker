@@ -2,8 +2,9 @@ import { Avatar, ListItem } from '@/components/ui';
 import { nextBillingDate } from '@/domain/billing/billing';
 import { type IsoDate } from '@/domain/date/isoDate';
 import { type Subscription } from '@/domain/subscription/subscription.types';
+import { displayDate } from '@/lib/format';
 
-import { displayDate, pricePerCycle } from '../labels';
+import { pricePerCycle } from '../labels';
 
 type SubscriptionListItemProps = {
   subscription: Subscription;

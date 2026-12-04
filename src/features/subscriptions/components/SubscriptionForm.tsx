@@ -8,13 +8,14 @@ import {
   SUBSCRIPTION_NOTES_MAX_LENGTH,
 } from '@/domain/subscription/subscription';
 import { type SubscriptionInput } from '@/domain/subscription/subscription.types';
+import { displayDate } from '@/lib/format';
+import { useToday } from '@/lib/hooks/useToday';
 import { type Theme, useTheme, useThemedStyles } from '@/theme';
 
 import { type SubscriptionFormValues } from '../form/subscriptionForm.schema';
 import { type ScrollIntoViewBindings } from '../hooks/useScrollIntoViewOnFocus';
 import { useSubscriptionForm } from '../hooks/useSubscriptionForm';
-import { useToday } from '../hooks/useToday';
-import { BILLING_CYCLE_CHOICES, CATEGORY_CHOICES, displayDate, STATUS_CHOICES } from '../labels';
+import { BILLING_CYCLE_CHOICES, CATEGORY_CHOICES, STATUS_CHOICES } from '../labels';
 
 type SubscriptionFormProps = {
   initialValues: SubscriptionFormValues;

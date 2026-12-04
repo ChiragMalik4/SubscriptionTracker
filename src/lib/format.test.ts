@@ -1,0 +1,20 @@
+import { displayDate, money, monthLabel, relativeDays } from './format';
+
+describe('format', () => {
+  it('formats money in INR with Indian digit grouping', () => {
+    expect(money(149900)).toBe('₹1,499.00');
+    expect(money(10000000)).toBe('₹1,00,000.00');
+  });
+
+  it('formats dates and month labels in the app locale', () => {
+    expect(displayDate('2026-04-07')).toBe('7 Apr 2026');
+    expect(monthLabel('2026-04-30')).toBe('Apr');
+    expect(monthLabel('2026-04-30', 'narrow')).toBe('A');
+  });
+
+  it('describes day offsets', () => {
+    expect(relativeDays(0)).toBe('today');
+    expect(relativeDays(1)).toBe('tomorrow');
+    expect(relativeDays(5)).toBe('in 5 days');
+  });
+});

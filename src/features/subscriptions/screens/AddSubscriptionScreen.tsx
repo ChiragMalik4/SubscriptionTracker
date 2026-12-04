@@ -1,10 +1,10 @@
 import { useRouter } from 'expo-router';
 
+import { useToday } from '@/lib/hooks/useToday';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 
 import { SubscriptionFormScreen } from '../components/SubscriptionFormScreen';
 import { createEmptyFormValues } from '../form/subscriptionForm.schema';
-import { useToday } from '../hooks/useToday';
 
 export function AddSubscriptionScreen() {
   const router = useRouter();

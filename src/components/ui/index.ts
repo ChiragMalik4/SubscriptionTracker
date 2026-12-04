@@ -3,6 +3,7 @@ export { Badge } from './Badge';
 export { BarChart, type BarDatum } from './BarChart';
 export { Button } from './Button';
 export { Card } from './Card';
+export { ChangeBadge } from './ChangeBadge';
 export { Chip } from './Chip';
 export { type Choice, ChoiceChips } from './ChoiceChips';
 export { DateField } from './DateField';

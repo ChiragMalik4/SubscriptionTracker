@@ -67,6 +67,24 @@ module.exports = defineConfig([
     },
   },
   {
+    // Shared helpers (formatters, generic hooks) used by features; they never depend on them.
+    files: ['src/lib/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [...UI_LAYERS, '@/store/*', '@/data/*'],
+              message: 'lib/ may import only domain/ and config/ (plus React/React Native).',
+            },
+            STORAGE_PACKAGES,
+          ],
+        },
+      ],
+    },
+  },
+  {
     // The data layer may not depend on UI or state layers.
     files: ['src/data/**/*.{ts,tsx}'],
     ignores: ['src/data/storage/**'],

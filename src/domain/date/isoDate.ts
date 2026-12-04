@@ -111,6 +111,19 @@ export function monthBounds(date: IsoDate): { start: IsoDate; end: IsoDate } {
   };
 }
 
+/**
+ * `months` whole calendar months ending with the month containing `date` (inclusive), e.g.
+ * `monthSpan('2026-03-10', 3)` → 1 Jan – 31 Mar 2026. Whole months keep periods comparable.
+ */
+export function monthSpan(date: IsoDate, months: number): { start: IsoDate; end: IsoDate } {
+  if (!Number.isInteger(months) || months < 1) {
+    throw new RangeError(`Month count must be a positive integer, got ${months}`);
+  }
+  const { start, end } = monthBounds(date);
+  // Stepping back from the 1st never clamps.
+  return { start: addMonths(start, -(months - 1)), end };
+}
+
 /** A local-midnight `Date` for an ISO date (for native date pickers). Inverse of `toIsoDate`. */
 export function toLocalDate(date: IsoDate): Date {
   const { year, month, day } = parse(date);
@@ -135,4 +148,22 @@ export function formatIsoDate(date: IsoDate, locale: string): string {
   }
   const { year, month, day } = parse(date);
   return formatter.format(new Date(Date.UTC(year, month - 1, day)));
+}
+
+const monthFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** Month name, e.g. `formatIsoMonth('2026-04-07', 'en-IN')` → "Apr" (`narrow` → "A"). */
+export function formatIsoMonth(
+  date: IsoDate,
+  locale: string,
+  width: 'short' | 'narrow' = 'short',
+): string {
+  const key = `${locale}|${width}`;
+  let formatter = monthFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, { month: width, timeZone: 'UTC' });
+    monthFormatters.set(key, formatter);
+  }
+  const { year, month } = parse(date);
+  return formatter.format(new Date(Date.UTC(year, month - 1, 1)));
 }
