@@ -68,7 +68,7 @@ src/
 │   └── navigation/         # TabBar (custom bottom tab bar)
 ├── config/
 │   └── app.config.ts       # Currency (INR) and locale (en-IN) defaults
-├── lib/                    # format.ts (money, displayDate, monthLabel, relativeDays), hooks/useToday
+├── lib/                    # format.ts (money, displayDate, displayPeriod, monthLabel, relativeDays), hooks/useToday
 ├── data/
 │   ├── storage/            # KeyValueStorage interface, AsyncStorage + in-memory adapters
 │   ├── persistence/        # migrate(): versioned-data migration runner
@@ -109,7 +109,8 @@ Planned additions: `components/form/`.
   (`react-native-keyboard-controller` would be the fuller solution but is not in Expo Go.)
   Loading/empty/error/not-found states use `LoadingState` / `EmptyState`.
 - `Button` variants: `primary`, `secondary`, `danger` (secondary styling, danger text — destructive actions).
-- Destructive actions confirm with `Alert.alert` (Cancel + destructive button) before calling the store.
+- Destructive actions confirm with `Alert.alert` (dismiss + destructive button) before calling the store. The
+  dismiss button is "Cancel", except where that would be ambiguous ("Keep subscription" when cancelling one).
 
 ### Navigation
 
@@ -141,14 +142,16 @@ Planned additions: `components/form/`.
   `subscriptionId` and a `dueDate` (a billing occurrence on the schedule) and snapshots `amount`, `subscriptionName`
   and `category`, so editing or cancelling a subscription never rewrites history. **Deleting** a subscription
   permanently deletes all its payments (paid and failed) in the same envelope write (`remove`), so Insights stop
-  counting them; to keep history, cancel instead. **Cancelling** (details screen, active subscriptions only, after confirmation) is
-  `updateSubscription(id, { status: 'cancelled' })`: payments are untouched and keep counting as history. Payments without a loaded subscription (left by deletions before
-  this rule, or belonging to a subscription record that failed validation) are hidden on load but **never deleted
-  automatically** — a load can't tell the two apart; payments leave storage only via `remove` / `removePayment`.
-  New ids never reuse a hidden payment's `subscriptionId`. Outcome is a union: `paid` carries `paidOn` (money moved); `failed` carries `attemptedOn` only and
-  never counts as spending. Rules (`checkPayment`, enforced by the repository inside its write queue, so concurrent
-  writes can't race): `dueDate` must be on the schedule, the date can't be after today, and an occurrence has at most
-  one `paid` payment (failed attempts may repeat). Mistakes are corrected by deleting and re-recording.
+  counting them; to keep history, cancel instead. **Cancelling** (details screen, active subscriptions only, after
+  confirmation) is `updateSubscription(id, { status: 'cancelled' })`: payments are untouched and keep counting as
+  history; a cancelled subscription has no next due date and cannot record new payments. Payments without a loaded
+  subscription (left by deletions before this rule, or belonging to a subscription record that failed validation) are
+  hidden on load but **never deleted automatically** — a load can't tell the two apart; payments leave storage only
+  via `remove` / `removePayment`. New ids never reuse a hidden payment's `subscriptionId`. Outcome is a union:
+  `paid` carries `paidOn` (money moved); `failed` carries `attemptedOn` only and never counts as spending. Rules
+  (`checkPayment`, enforced by the repository inside its write queue, so concurrent writes can't race): `dueDate`
+  must be on the schedule, the date can't be after today, and an occurrence has at most one `paid` payment (failed
+  attempts may repeat). Mistakes are corrected by deleting and re-recording.
 - **Next due date** (`nextDueDate`, derived, never stored): the first occurrence after the latest **paid** occurrence,
   never before `paymentsTrackedFrom`; missed occurrences are forgiven once a later one is paid. Overdue = before today.
   `expectedPayments` lists exactly that one occurrence per active subscription — never a backlog. Recording payments
@@ -198,10 +201,12 @@ Planned additions: `components/form/`.
 - **History limits**: history exists only from when payments are recorded — upgraded data starts empty and nothing
   is backfilled, so totals before the user starts recording are ₹0. Subscription status changes (cancellation
   dates) and price changes aren't recorded themselves; payments carry the amounts that matter for spending.
-- **Hydration**: `useHydrateSubscriptions()` in the root layout loads saved subscriptions once at startup.
+- **Hydration**: `useHydrateSubscriptions()` in the root layout loads saved subscriptions and payments once at
+  startup.
 - **Store**: holds `subscriptions` and `payments` (`addSubscription(input, initialPayment?)`, `recordPayment`,
-  `removePayment`). Mutations are pessimistic (persist, then update state) and reject with the error also kept in
-  `error`. Tests create isolated stores with `createSubscriptionStore(repository)` + in-memory storage.
+  `removePayment`; `removeSubscription` also drops the subscription's payments). Mutations are pessimistic (persist,
+  then update state) and reject with the error also kept in `error`. Tests create isolated stores with
+  `createSubscriptionStore(repository)` + in-memory storage.
 
 ## Conventions
 
@@ -236,7 +241,7 @@ Planned additions: `components/form/`.
   weight (`Inter_600SemiBold` etc.); typography falls back to system fonts if loading fails.
 - `@expo/vector-icons`: Ionicons, the single icon family.
 - `@react-native-async-storage/async-storage` (2.2.0, SDK-pinned, included in Expo Go): device key-value storage.
-- `zod` (v4): persisted-record validation (`z.int()`, `z.iso.datetime()`). Phase 3 forms can reuse it.
+- `zod` (v4): persisted-record validation (`z.int()`, `z.iso.datetime()`) and subscription/payment form validation.
 - `@react-native-community/datetimepicker` (9.x, in Expo Go): date selection via `DateField` — Android opens the
   native dialog (`DateTimePickerAndroid.open`), iOS shows an inline calendar.
 - `expo-asset`: required at runtime by `expo-font`; installed directly because npm nested it under `expo/`, where
@@ -247,10 +252,11 @@ Planned additions: `components/form/`.
 ## Roadmap
 
 - [x] Phase 0 — Project setup (Expo, Router, TS, ESLint, Prettier, Jest, Git, CLAUDE.md)
-- [ ] Phase 1 — Foundation: theme tokens (light/dark), UI primitives, tab navigation shell
-- [ ] Phase 2 — Domain & data: types, billing math, storage adapter, repositories, Zustand stores, migrations
-- [ ] Phase 3 — Subscription CRUD: forms + validation, list, details, categories
+- [x] Phase 1 — Foundation: theme tokens (light/dark), UI primitives, tab navigation shell
+- [x] Phase 2 — Domain & data: types, billing math, storage adapter, repositories, Zustand stores, migrations
+- [x] Phase 3 — Subscription CRUD: forms + validation, list, details, categories
 - [x] Phase 4 — Dashboard & insights: totals, upcoming payments, category breakdowns
+- [x] Phase 4.1 — Manual payment tracking, payment history, Insights integration, cancellation and deletion behaviour
 - [ ] Phase 5 — Search, filter, sort
 - [ ] Phase 6 — Reminders (expo-notifications, development build)
 - [ ] Phase 7 — Settings: currency, theme, default reminder, JSON export/import, clear data
