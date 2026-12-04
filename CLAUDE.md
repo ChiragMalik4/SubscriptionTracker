@@ -32,21 +32,23 @@ Windows: dev dependencies need the separator: `npx expo install <pkg> "--" --dev
 
 Layered; dependencies point **downward only**:
 
-| Layer    | Path                      | Responsibility                                                                              | May import                        |
-| -------- | ------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------- |
-| Routes   | `src/app/`                | Expo Router screens/layouts. Thin: read params, render a feature screen. No business logic. | everything below                  |
-| Features | `src/features/<feature>/` | Feature UI (`components/`, `screens/`) and view logic (`hooks/`)                            | components, store, domain, config |
-| UI kit   | `src/components/ui/`      | Reusable, domain-agnostic primitives                                                        | theme                             |
-| State    | `src/store/`              | Zustand stores; actions call repositories                                                   | data, domain                      |
-| Domain   | `src/domain/`             | Pure TypeScript types and business rules                                                    | **nothing** framework-related     |
-| Data     | `src/data/`               | Storage adapters, repositories, persisted-data schemas, migrations                          | domain                            |
-| Config   | `src/config/`             | App-wide constants/defaults                                                                 | domain (types only)               |
+| Layer    | Path                      | Responsibility                                                                              | May import                               |
+| -------- | ------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Routes   | `src/app/`                | Expo Router screens/layouts. Thin: read params, render a feature screen. No business logic. | everything below                         |
+| Features | `src/features/<feature>/` | Feature UI (`components/`, `screens/`) and view logic (`hooks/`)                            | components, store, domain, config, theme |
+| UI kit   | `src/components/ui/`      | Reusable, domain-agnostic primitives (`components/navigation/` holds the tab bar)           | theme                                    |
+| Theme    | `src/theme/`              | Design tokens (DESIGN_SPEC.md), `ThemeProvider`, `useTheme` / `useThemedStyles`             | nothing app-specific                     |
+| State    | `src/store/`              | Zustand stores; actions call repositories                                                   | data, domain                             |
+| Domain   | `src/domain/`             | Pure TypeScript types and business rules                                                    | **nothing** framework-related            |
+| Data     | `src/data/`               | Storage adapters, repositories, persisted-data schemas, migrations                          | domain                                   |
+| Config   | `src/config/`             | App-wide constants/defaults                                                                 | domain (types only)                      |
 
-Rules (domain/data boundaries are enforced by ESLint `no-restricted-imports`):
+Rules (domain/data/store boundaries and storage access are enforced by ESLint `no-restricted-imports`):
 
 - `domain/` is pure: no React, React Native, Expo, or I/O. This is where tests concentrate.
 - UI never touches storage directly: UI → hook → store → repository → storage adapter.
 - Storage (AsyncStorage) sits behind a repository interface so it can be swapped (SQLite, cloud) without touching UI.
+  Only `src/data/storage/` may import `@react-native-async-storage/*`.
 - Non-route code never lives in `src/app/`.
 
 ### Current structure
@@ -55,24 +57,64 @@ Built incrementally — folders are created when the first real file needs them,
 
 ```
 src/
-├── app/                 # Expo Router
-│   ├── _layout.tsx      # Root Stack
-│   └── index.tsx        # Phase 0 placeholder (replaced by tabs in Phase 1)
+├── app/                    # Expo Router
+│   ├── _layout.tsx         # Fonts + ThemeProvider + root Stack
+│   └── (tabs)/             # js-tabs: index (Home), subscriptions, insights, settings
+├── components/
+│   ├── ui/                 # Text, Button, IconButton, Card, Chip, TextField, ListItem, ... (barrel: index.ts)
+│   └── navigation/         # TabBar (custom bottom tab bar)
 ├── config/
-│   └── app.config.ts    # Currency (INR) and locale (en-IN) defaults
-└── domain/
-    └── money/           # Minor-unit money type + formatting
+│   └── app.config.ts       # Currency (INR) and locale (en-IN) defaults
+├── data/
+│   ├── storage/            # KeyValueStorage interface, AsyncStorage + in-memory adapters
+│   ├── persistence/        # migrate(): versioned-data migration runner
+│   └── subscriptions/      # Zod schema, migrations, repository (CRUD, recovery, write queue)
+├── domain/
+│   ├── money/              # Minor-unit money type + formatting
+│   ├── date/               # IsoDate (YYYY-MM-DD) arithmetic: addDays/addMonths (month-end clamping), ...
+│   ├── billing/            # Billing cycles, billing dates from an anchor, cost normalisation
+│   └── subscription/       # Subscription types, statuses, categories, spending calculations
+├── features/
+│   ├── home/ subscriptions/ insights/ settings/   # screens/, components/, sampleData.ts
+├── store/                  # subscriptionStore (factory, testable) + useSubscriptionStore (app instance)
+├── test/                   # Shared test fixtures (test-only)
+└── theme/                  # colors, spacing, shape (radius/elevation), typography, fonts, ThemeProvider
 ```
 
-Planned additions: `features/`, `components/ui/`, `components/form/`, `store/`, `data/`, `theme/`, `lib/`, `test/`.
+Planned additions: `components/form/`, `lib/`.
+
+### Theme & UI rules
+
+- Design source of truth: `docs/design/DESIGN_SPEC.md` (implementation) and `docs/design/subtrack-design-v1.png` (visual).
+- Never hard-code colours, sizes or font styles in features: use `useTheme()` / `useThemedStyles(createStyles)`
+  with `createStyles` defined at module scope, and the `Text` variants (`display`, `h1`–`h3`, `body`, `bodySmall`, `caption`).
+- Icons: Ionicons only, through `<Icon>`; outline glyphs, filled for the selected tab.
+- Appearance preference (System/Light/Dark) lives in `ThemeProvider` memory until Settings persistence (Phase 7).
+- `features/*/sampleData.ts` is Phase 1 design-preview data; delete it when the store provides real data.
 
 ## Domain decisions
 
 - **Money** is an integer in minor units (paise): `149900` = ₹1,499.00. Never use floats for money. Format with `formatMoney()` from `@/domain/money/money`.
 - **Currency**: single app-wide currency, INR, locale `en-IN` (Indian digit grouping, e.g. ₹1,00,000.00). Read from `APP_CONFIG`, never hard-code. Multi-currency is out of scope until FX is designed.
-- **Dates** (from Phase 2): store calendar dates as ISO `YYYY-MM-DD` strings, not timestamps.
-- **Next payment date** (from Phase 2): derived from an anchor date + billing cycle, never stored (stored values go stale and drift at month ends).
-- **Persisted data** (from Phase 2): versioned and validated on load; format changes require a migration.
+- **Dates**: calendar dates are ISO `YYYY-MM-DD` strings (`IsoDate`, `@/domain/date/isoDate`), with arithmetic on
+  UTC calendar days so time zones/DST never shift them. `createdAt`/`updatedAt` are ISO timestamps (audit only).
+  Domain functions take "today" as a parameter; only callers read the clock (`toIsoDate(new Date())`).
+- **Billing**: cycles are `weekly | monthly | quarterly | yearly`. The n-th billing date is always computed from the
+  `anchorDate` (`billingDateAt`), never by stepping from the previous date, so month-end anchors don't drift
+  (Jan 31 → Feb 28 → Mar 31) and a Feb 29 yearly anchor bills Feb 28 in common years. A charge due today is "next".
+- **Next payment date**: derived via `nextBillingDate(anchor, cycle, today)`, never stored.
+- **Cost normalisation**: weekly = 52 periods/year. Totals sum exact yearly costs (integers) and round once
+  (`recurringSpend`); `normalizeCost` rounds a single subscription to whole paise.
+- **Spending**: only `active` subscriptions count (recurring spend, category breakdown, charges in a range,
+  upcoming renewals). Statuses: `active | cancelled`. Categories: fixed list in `domain/subscription/subscription.ts`.
+- **Persisted data**: one JSON envelope per collection `{ version, subscriptions }` under `subtrack/subscriptions`.
+  Every record is validated with Zod on load and before every write. Format changes bump
+  `SUBSCRIPTIONS_DATA_VERSION` and add a step in `subscriptionMigrations` (keyed by the version it upgrades from).
+- **Corrupt data is never silently destroyed**: an unreadable blob or invalid records are copied to
+  `subtrack/subscriptions/backup` and reported as `loadIssues`; valid records are kept. Data from a newer app
+  version (`UnsupportedDataVersionError`) is neither read nor overwritten.
+- **Store**: mutations are pessimistic (persist, then update state) and reject with the error also kept in
+  `error`. Tests create isolated stores with `createSubscriptionStore(repository)` + in-memory storage.
 
 ## Conventions
 
@@ -88,7 +130,8 @@ Planned additions: `features/`, `components/ui/`, `components/form/`, `store/`, 
 ## Testing
 
 - Unit-test all domain logic (pure functions, test-first where practical).
-- Repositories/stores: Jest with mocked AsyncStorage (from Phase 2).
+- Repositories/stores: Jest with `createMemoryKeyValueStorage()`; the AsyncStorage adapter is tested against the
+  package's official mock. Shared builders live in `src/test/`.
 - Component tests: add `@testing-library/react-native` when the first component worth testing exists.
 - Run on device: Expo Go on Android. Phase 6 (notifications) switches to a development build.
 
@@ -97,6 +140,13 @@ Planned additions: `features/`, `components/ui/`, `components/form/`, `store/`, 
 - `overrides.react-dom = 19.3.0` in `package.json`: expo-router's web tooling pulls `react-dom` transitively,
   whose latest patch requires a newer `react` than SDK 58 pins (19.3.0). The override keeps it aligned with
   `react`. Remove when upgrading the SDK if `npx expo install --check` is clean without it.
+- Tabs use `expo-router/js-tabs` (the `Tabs` export from `expo-router` is deprecated in SDK 58) with a custom `tabBar`.
+- `@expo-google-fonts/inter` + `expo-font`: Inter 400/500/600/700 loaded at runtime via `useFonts`, one family per
+  weight (`Inter_600SemiBold` etc.); typography falls back to system fonts if loading fails.
+- `@expo/vector-icons`: Ionicons, the single icon family.
+- `@react-native-async-storage/async-storage` (2.2.0, SDK-pinned, included in Expo Go): device key-value storage.
+- `zod` (v4): persisted-record validation (`z.int()`, `z.iso.datetime()`). Phase 3 forms can reuse it.
+- `zustand` (v5): state. Stores are built with `createStore` from `zustand/vanilla` and read via `useStore`.
 
 ## Roadmap
 

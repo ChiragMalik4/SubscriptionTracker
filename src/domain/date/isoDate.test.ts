@@ -1,0 +1,128 @@
+import {
+  addDays,
+  addMonths,
+  compareIsoDates,
+  daysBetween,
+  daysInMonth,
+  isIsoDate,
+  isLeapYear,
+  monthBounds,
+  monthsBetween,
+  toIsoDate,
+} from './isoDate';
+
+describe('isLeapYear', () => {
+  it.each([
+    [2024, true],
+    [2025, false],
+    [1900, false],
+    [2000, true],
+    [2100, false],
+  ])('%i → %s', (year, expected) => {
+    expect(isLeapYear(year)).toBe(expected);
+  });
+});
+
+describe('daysInMonth', () => {
+  it('handles February in leap and common years', () => {
+    expect(daysInMonth(2024, 2)).toBe(29);
+    expect(daysInMonth(2026, 2)).toBe(28);
+  });
+
+  it('handles 30- and 31-day months', () => {
+    expect(daysInMonth(2026, 4)).toBe(30);
+    expect(daysInMonth(2026, 12)).toBe(31);
+  });
+});
+
+describe('isIsoDate', () => {
+  it.each(['2026-01-01', '2024-02-29', '2026-12-31'])('accepts %s', (value) => {
+    expect(isIsoDate(value)).toBe(true);
+  });
+
+  it.each([
+    '2026-02-29',
+    '2026-02-30',
+    '2026-13-01',
+    '2026-00-10',
+    '2026-04-31',
+    '2026-1-5',
+    '2026-01-01T00:00:00Z',
+    '0999-01-01',
+    '',
+    20260101,
+    null,
+  ])('rejects %p', (value) => {
+    expect(isIsoDate(value)).toBe(false);
+  });
+});
+
+describe('addDays', () => {
+  it('crosses month, year and leap-day boundaries', () => {
+    expect(addDays('2026-01-31', 1)).toBe('2026-02-01');
+    expect(addDays('2026-12-31', 1)).toBe('2027-01-01');
+    expect(addDays('2024-02-28', 1)).toBe('2024-02-29');
+    expect(addDays('2026-02-28', 1)).toBe('2026-03-01');
+    expect(addDays('2026-03-01', -1)).toBe('2026-02-28');
+  });
+
+  it('throws on invalid input', () => {
+    expect(() => addDays('2026-02-30', 1)).toThrow(RangeError);
+  });
+});
+
+describe('addMonths', () => {
+  it('clamps month-end days to the target month', () => {
+    expect(addMonths('2026-01-31', 1)).toBe('2026-02-28');
+    expect(addMonths('2024-01-31', 1)).toBe('2024-02-29');
+    expect(addMonths('2026-03-31', 1)).toBe('2026-04-30');
+    expect(addMonths('2026-01-30', 1)).toBe('2026-02-28');
+  });
+
+  it('keeps the original day when the target month is long enough', () => {
+    expect(addMonths('2026-01-31', 2)).toBe('2026-03-31');
+    expect(addMonths('2026-01-15', 1)).toBe('2026-02-15');
+  });
+
+  it('rolls across years in both directions', () => {
+    expect(addMonths('2026-11-15', 3)).toBe('2027-02-15');
+    expect(addMonths('2026-01-15', -1)).toBe('2025-12-15');
+    expect(addMonths('2026-03-31', -13)).toBe('2025-02-28');
+  });
+
+  it('maps Feb 29 to Feb 28 in common years and back in leap years', () => {
+    expect(addMonths('2024-02-29', 12)).toBe('2025-02-28');
+    expect(addMonths('2024-02-29', 48)).toBe('2028-02-29');
+  });
+});
+
+describe('daysBetween / monthsBetween / compareIsoDates', () => {
+  it('counts calendar days, including leap days', () => {
+    expect(daysBetween('2024-02-28', '2024-03-01')).toBe(2);
+    expect(daysBetween('2026-02-28', '2026-03-01')).toBe(1);
+    expect(daysBetween('2026-01-10', '2026-01-03')).toBe(-7);
+    expect(daysBetween('2026-01-01', '2027-01-01')).toBe(365);
+  });
+
+  it('counts month boundaries regardless of day', () => {
+    expect(monthsBetween('2026-01-31', '2026-02-01')).toBe(1);
+    expect(monthsBetween('2025-11-15', '2026-02-10')).toBe(3);
+  });
+
+  it('orders dates', () => {
+    expect(compareIsoDates('2026-01-01', '2026-01-02')).toBe(-1);
+    expect(compareIsoDates('2026-01-02', '2026-01-02')).toBe(0);
+    expect(compareIsoDates('2027-01-01', '2026-12-31')).toBe(1);
+  });
+});
+
+describe('toIsoDate / monthBounds', () => {
+  it('uses the local calendar date of a Date', () => {
+    expect(toIsoDate(new Date(2026, 2, 5, 23, 59))).toBe('2026-03-05');
+  });
+
+  it('returns the first and last day of the month', () => {
+    expect(monthBounds('2024-02-10')).toEqual({ start: '2024-02-01', end: '2024-02-29' });
+    expect(monthBounds('2026-04-30')).toEqual({ start: '2026-04-01', end: '2026-04-30' });
+  });
+});
