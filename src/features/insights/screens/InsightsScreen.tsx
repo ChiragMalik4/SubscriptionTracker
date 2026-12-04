@@ -17,7 +17,7 @@ import {
 } from '@/components/ui';
 import { type MonthlyCharges } from '@/domain/subscription/spending';
 import { CATEGORY_LABELS } from '@/domain/subscription/subscription';
-import { displayDate, money, monthLabel } from '@/lib/format';
+import { displayDate, displayPeriod, money, monthLabel } from '@/lib/format';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
@@ -68,8 +68,11 @@ export function InsightsScreen() {
       );
     }
 
-    const { months, current, total, previousTotal, change, categories } = insights;
-    const previousLabel = months === 1 ? 'the previous month' : `the previous ${months} months`;
+    const { months, current, previous, total, previousTotal, change, categories, expected } =
+      insights;
+    const previousLabel =
+      months === 1 ? 'the same days last month' : `the same span ${months} months earlier`;
+    const previousSpan = displayPeriod(previous.start, previous.end);
 
     return (
       <>
@@ -92,7 +95,7 @@ export function InsightsScreen() {
 
         <Card style={styles.gap}>
           <Text variant="bodySmall" tone="secondary">
-            Total charged
+            Total paid
           </Text>
           <View style={styles.amountRow}>
             <Text variant="display" tabular numberOfLines={1} adjustsFontSizeToFit>
@@ -101,13 +104,19 @@ export function InsightsScreen() {
             {change !== null ? <ChangeBadge change={change} comparedWith={previousLabel} /> : null}
           </View>
           <Text variant="caption" tone="secondary">
-            {`${displayDate(current.start)} – ${displayDate(current.end)}, including charges due later this month`}
+            {`Successful payments, ${displayPeriod(current.start, current.end)}`}
           </Text>
           <Text variant="caption" tone="secondary">
             {change !== null
-              ? `vs ${money(previousTotal)} in ${previousLabel}`
-              : `No charges in ${previousLabel} to compare with`}
+              ? `vs ${money(previousTotal)} paid ${previousSpan}`
+              : `No payments ${previousSpan} to compare with`}
           </Text>
+          {expected.count > 0 ? (
+            <Text variant="caption" tone="secondary">
+              {`${money(expected.amount)} still expected by ${displayDate(expected.by)}` +
+                (expected.overdueCount > 0 ? ` · ${expected.overdueCount} overdue` : '')}
+            </Text>
+          ) : null}
           <View style={styles.chart}>
             <BarChart data={toBars(insights.chart)} height={120} />
           </View>
@@ -135,7 +144,7 @@ export function InsightsScreen() {
               ))
             ) : (
               <Text variant="bodySmall" tone="secondary" style={styles.center}>
-                No charges in this period.
+                No payments in this period.
               </Text>
             )}
           </Card>

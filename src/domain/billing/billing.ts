@@ -61,6 +61,24 @@ export function nextBillingDate(anchor: IsoDate, cycle: BillingCycle, onOrAfter:
   return billingDateAt(anchor, cycle, firstIndexOnOrAfter(anchor, cycle, onOrAfter));
 }
 
+/** The latest billing date on or before `onOrBefore`, or `null` if that is before the anchor. */
+export function previousBillingDate(
+  anchor: IsoDate,
+  cycle: BillingCycle,
+  onOrBefore: IsoDate,
+): IsoDate | null {
+  if (compareIsoDates(onOrBefore, anchor) < 0) return null;
+  const index = firstIndexOnOrAfter(anchor, cycle, onOrBefore);
+  const date = billingDateAt(anchor, cycle, index);
+  // index > 0 here: index 0 is the anchor, which is on or before `onOrBefore`.
+  return date === onOrBefore ? date : billingDateAt(anchor, cycle, index - 1);
+}
+
+/** Whether `date` is one of the subscription's billing dates (the anchor or a later one). */
+export function isBillingDate(anchor: IsoDate, cycle: BillingCycle, date: IsoDate): boolean {
+  return compareIsoDates(date, anchor) >= 0 && nextBillingDate(anchor, cycle, date) === date;
+}
+
 /** All billing dates in the inclusive range `[from, to]`, in order. */
 export function billingDatesInRange(
   anchor: IsoDate,

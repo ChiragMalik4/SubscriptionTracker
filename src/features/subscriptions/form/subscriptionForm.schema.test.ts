@@ -79,7 +79,13 @@ describe('form value helpers', () => {
     const values = toFormValues(subscription);
     expect(values).toMatchObject({ amount: '1499.50', notes: 'Shared' });
 
-    const { id: _id, createdAt: _c, updatedAt: _u, ...input } = subscription;
+    const {
+      id: _id,
+      paymentsTrackedFrom: _t,
+      createdAt: _c,
+      updatedAt: _u,
+      ...input
+    } = subscription;
     expect(validateSubscriptionForm(values)).toEqual({ success: true, input });
   });
 

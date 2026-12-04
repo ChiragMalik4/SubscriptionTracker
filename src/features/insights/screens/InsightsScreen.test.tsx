@@ -1,6 +1,9 @@
-import { fireEvent, screen } from '@testing-library/react-native';
+import { act, fireEvent, screen } from '@testing-library/react-native';
 
+import { asyncKeyValueStorage } from '@/data/storage/asyncKeyValueStorage';
+import { SUBSCRIPTIONS_STORAGE_KEY } from '@/data/subscriptions/subscriptionRepository';
 import { subscriptionStore } from '@/store/useSubscriptionStore';
+import { buildFailedPayment, buildPaidPayment } from '@/test/paymentFixtures';
 import { renderWithProviders } from '@/test/render';
 import { buildSubscription } from '@/test/subscriptionFixtures';
 
@@ -21,14 +24,16 @@ function setStore(partial: Partial<typeof initialState>) {
 }
 
 // Today is 5 Mar 2026.
+const netflix = buildSubscription({ id: 'netflix', name: 'Netflix', amount: 64900 }); // 7th
 const subscriptions = [
-  buildSubscription({ id: 'netflix', name: 'Netflix', amount: 64900 }), // monthly from 7 Jan
+  netflix,
   buildSubscription({
     id: 'spotify',
     name: 'Spotify',
     amount: 11900,
     category: 'music',
     anchorDate: '2026-03-01',
+    paymentsTrackedFrom: '2026-03-01',
   }),
   buildSubscription({
     id: 'domain',
@@ -37,6 +42,7 @@ const subscriptions = [
     billingCycle: 'yearly',
     category: 'utilities',
     anchorDate: '2025-12-20',
+    paymentsTrackedFrom: '2025-12-20',
   }),
   buildSubscription({
     id: 'adobe',
@@ -47,9 +53,40 @@ const subscriptions = [
   }),
 ];
 
-beforeEach(() => {
+const paid = (
+  subscriptionId: string,
+  dueDate: string,
+  paidOn: string,
+  amount: number,
+  category: 'entertainment' | 'music' | 'utilities' = 'entertainment',
+) =>
+  buildPaidPayment({
+    id: `${subscriptionId}-${dueDate}`,
+    subscriptionId,
+    dueDate,
+    paidOn,
+    amount,
+    category,
+  });
+
+const payments = [
+  paid('netflix', '2026-01-07', '2026-01-07', 64900),
+  paid('netflix', '2026-02-07', '2026-02-04', 64900),
+  paid('spotify', '2026-03-01', '2026-03-01', 11900, 'music'),
+  paid('domain', '2025-12-20', '2025-12-20', 120000, 'utilities'),
+  buildFailedPayment({
+    id: 'f',
+    subscriptionId: 'adobe',
+    category: 'productivity',
+    attemptedOn: '2026-03-02',
+    amount: 167500,
+  }),
+];
+
+beforeEach(async () => {
   jest.clearAllMocks();
   setStore({});
+  await asyncKeyValueStorage.removeItem(SUBSCRIPTIONS_STORAGE_KEY);
 });
 
 describe('InsightsScreen', () => {
@@ -78,61 +115,89 @@ describe('InsightsScreen', () => {
     expect(mockRouter.push).toHaveBeenCalledWith('/subscription/new');
   });
 
-  it('defaults to this month: actual charges, previous month comparison and categories', async () => {
-    setStore({ status: 'ready', subscriptions });
+  it('defaults to this month to date: successful payments, comparison and categories', async () => {
+    setStore({ status: 'ready', subscriptions, payments });
     await renderWithProviders(<InsightsScreen />);
 
     expect(screen.getByRole('button', { name: 'This month', selected: true })).toBeOnTheScreen();
-    expect(screen.getByText('₹768.00')).toBeOnTheScreen();
-    expect(
-      screen.getByText('1 Mar 2026 – 31 Mar 2026, including charges due later this month'),
-    ).toBeOnTheScreen();
-    expect(screen.getByText('vs ₹649.00 in the previous month')).toBeOnTheScreen();
-    expect(screen.getByLabelText('Up 18% from the previous month')).toBeOnTheScreen();
+    expect(screen.getByText('Total paid')).toBeOnTheScreen();
+    expect(screen.getAllByText('₹119.00')).toHaveLength(2); // total + Music category
+    expect(screen.getByText('Successful payments, 1 Mar 2026 – 5 Mar 2026')).toBeOnTheScreen();
+    expect(screen.getByText('vs ₹649.00 paid 1 Feb 2026 – 5 Feb 2026')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Down 82% from the same days last month')).toBeOnTheScreen();
 
-    expect(screen.getByText('Entertainment')).toBeOnTheScreen();
-    expect(screen.getByText('85%')).toBeOnTheScreen();
     expect(screen.getByText('Music')).toBeOnTheScreen();
-    expect(screen.getByText('15%')).toBeOnTheScreen();
-    // No yearly renewal in March; cancelled Adobe never counts.
-    expect(screen.queryByText('Utilities')).toBeNull();
+    expect(screen.getByText('100%')).toBeOnTheScreen();
+    // The failed Adobe attempt never counts.
     expect(screen.queryByText('Productivity')).toBeNull();
   });
 
+  it('keeps expected renewals apart from what was paid', async () => {
+    setStore({ status: 'ready', subscriptions, payments });
+    await renderWithProviders(<InsightsScreen />);
+    // Netflix's 7 Mar renewal is expected; Spotify is paid until 1 Apr.
+    expect(screen.getByText('₹649.00 still expected by 31 Mar 2026')).toBeOnTheScreen();
+  });
+
   it('updates totals, comparison and categories when the range changes', async () => {
-    setStore({ status: 'ready', subscriptions });
+    setStore({ status: 'ready', subscriptions, payments });
     await renderWithProviders(<InsightsScreen />);
 
     await fireEvent.press(screen.getByRole('button', { name: '3 months' }));
-    // Jan–Mar: 3 × Netflix + Spotify. Oct–Dec: the yearly Domain renewal.
-    expect(screen.getByText('₹2,066.00')).toBeOnTheScreen();
-    expect(screen.getByText('vs ₹1,200.00 in the previous 3 months')).toBeOnTheScreen();
-    expect(screen.getByLabelText('Up 72% from the previous 3 months')).toBeOnTheScreen();
+    expect(screen.getByText('₹1,417.00')).toBeOnTheScreen();
+    expect(
+      screen.getByText('No payments 1 Oct 2025 – 5 Dec 2025 to compare with'),
+    ).toBeOnTheScreen();
+    expect(screen.queryByLabelText(/months earlier/)).toBeNull();
+    expect(screen.getByText('Entertainment')).toBeOnTheScreen();
     expect(screen.queryByText('Utilities')).toBeNull();
 
     await fireEvent.press(screen.getByRole('button', { name: '12 months' }));
     expect(screen.getByRole('button', { name: '12 months', selected: true })).toBeOnTheScreen();
-    expect(screen.getByText('₹3,266.00')).toBeOnTheScreen();
-    expect(
-      screen.getByText('1 Apr 2025 – 31 Mar 2026, including charges due later this month'),
-    ).toBeOnTheScreen();
-    expect(
-      screen.getByText('No charges in the previous 12 months to compare with'),
-    ).toBeOnTheScreen();
-    expect(screen.queryByLabelText(/from the previous 12 months/)).toBeNull();
+    expect(screen.getByText('₹2,617.00')).toBeOnTheScreen();
+    expect(screen.getByText('Successful payments, 1 Apr 2025 – 5 Mar 2026')).toBeOnTheScreen();
     expect(screen.getByText('Utilities')).toBeOnTheScreen();
-    expect(screen.getByText('₹1,200.00')).toBeOnTheScreen();
   });
 
-  it('shows a calm message instead of categories when nothing was charged in the range', async () => {
-    setStore({
-      status: 'ready',
-      subscriptions: [buildSubscription({ id: 'later', anchorDate: '2026-04-01' })],
-    });
+  it('shows overdue renewals and a calm message when nothing was paid', async () => {
+    setStore({ status: 'ready', subscriptions: [netflix], payments: [] });
     await renderWithProviders(<InsightsScreen />);
 
     expect(screen.getByText('₹0.00')).toBeOnTheScreen();
-    expect(screen.getByText('No charges in this period.')).toBeOnTheScreen();
+    expect(screen.getByText('No payments in this period.')).toBeOnTheScreen();
+    expect(screen.getByText('₹649.00 still expected by 31 Mar 2026 · 1 overdue')).toBeOnTheScreen();
     expect(screen.queryByText(/NaN/)).toBeNull();
+  });
+
+  it("drops a deleted subscription's payments from totals and categories right away", async () => {
+    // Through the real store and repository (device storage mocked), as in the app.
+    await asyncKeyValueStorage.setItem(
+      SUBSCRIPTIONS_STORAGE_KEY,
+      JSON.stringify({ version: 2, subscriptions, payments }),
+    );
+    await subscriptionStore.getState().hydrate();
+    await renderWithProviders(<InsightsScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: '12 months' }));
+    expect(screen.getByText('₹2,617.00')).toBeOnTheScreen();
+    expect(screen.getByText('Entertainment')).toBeOnTheScreen();
+
+    await act(() => subscriptionStore.getState().removeSubscription('netflix'));
+
+    // Netflix's ₹1,298 is gone; Spotify's and Domain's payments are untouched.
+    expect(screen.getByText('₹1,319.00')).toBeOnTheScreen();
+    expect(screen.queryByText('Entertainment')).toBeNull();
+    expect(screen.getByText('Music')).toBeOnTheScreen();
+    expect(screen.getByText('Utilities')).toBeOnTheScreen();
+  });
+
+  it('keeps a cancelled subscription’s payments in the totals', async () => {
+    const cancelled = subscriptions.map((sub) =>
+      sub.id === 'netflix' ? { ...sub, status: 'cancelled' as const } : sub,
+    );
+    setStore({ status: 'ready', subscriptions: cancelled, payments });
+    await renderWithProviders(<InsightsScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: '12 months' }));
+    expect(screen.getByText('₹2,617.00')).toBeOnTheScreen();
+    expect(screen.getByText('Entertainment')).toBeOnTheScreen();
   });
 });

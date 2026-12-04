@@ -124,6 +124,22 @@ export function monthSpan(date: IsoDate, months: number): { start: IsoDate; end:
   return { start: addMonths(start, -(months - 1)), end };
 }
 
+/**
+ * Period-to-date ranges for comparisons: `current` runs from the 1st of the first of `months`
+ * calendar months (ending with today's month) to `today`; `previous` is the same span shifted
+ * back by `months` months, its end clamped to shorter months (31 Mar → 28 Feb).
+ */
+export function periodsToDate(
+  today: IsoDate,
+  months: number,
+): { current: { start: IsoDate; end: IsoDate }; previous: { start: IsoDate; end: IsoDate } } {
+  const { start } = monthSpan(today, months);
+  return {
+    current: { start, end: today },
+    previous: { start: addMonths(start, -months), end: addMonths(today, -months) },
+  };
+}
+
 /** A local-midnight `Date` for an ISO date (for native date pickers). Inverse of `toIsoDate`. */
 export function toLocalDate(date: IsoDate): Date {
   const { year, month, day } = parse(date);

@@ -2,7 +2,9 @@ import {
   billingDateAt,
   billingDatesInRange,
   billingPeriodsPerYear,
+  isBillingDate,
   nextBillingDate,
+  previousBillingDate,
   normalizeCost,
   yearlyCost,
 } from './billing';
@@ -72,6 +74,35 @@ describe('nextBillingDate', () => {
 
   it('crosses year boundaries', () => {
     expect(nextBillingDate('2025-03-20', 'monthly', '2025-12-21')).toBe('2026-01-20');
+  });
+});
+
+describe('previousBillingDate', () => {
+  it('is the latest billing date on or before the given date', () => {
+    expect(previousBillingDate('2026-01-07', 'monthly', '2026-03-05')).toBe('2026-02-07');
+    expect(previousBillingDate('2026-01-07', 'monthly', '2026-03-07')).toBe('2026-03-07');
+    expect(previousBillingDate('2026-01-05', 'weekly', '2026-01-18')).toBe('2026-01-12');
+    expect(previousBillingDate('2025-06-15', 'yearly', '2026-06-14')).toBe('2025-06-15');
+  });
+
+  it('keeps month-end and leap-day anchors from drifting', () => {
+    expect(previousBillingDate('2026-01-31', 'monthly', '2026-03-30')).toBe('2026-02-28');
+    expect(previousBillingDate('2024-02-29', 'yearly', '2025-12-01')).toBe('2025-02-28');
+  });
+
+  it('is null before the anchor', () => {
+    expect(previousBillingDate('2026-01-07', 'monthly', '2026-01-06')).toBeNull();
+  });
+});
+
+describe('isBillingDate', () => {
+  it('accepts only dates on the schedule, from the anchor on', () => {
+    expect(isBillingDate('2026-01-31', 'monthly', '2026-02-28')).toBe(true);
+    expect(isBillingDate('2026-01-31', 'monthly', '2026-03-31')).toBe(true);
+    expect(isBillingDate('2026-01-31', 'monthly', '2026-03-28')).toBe(false);
+    expect(isBillingDate('2026-01-31', 'monthly', '2025-12-31')).toBe(false);
+    expect(isBillingDate('2026-01-05', 'weekly', '2026-01-19')).toBe(true);
+    expect(isBillingDate('2026-01-05', 'weekly', '2026-01-20')).toBe(false);
   });
 });
 

@@ -12,6 +12,7 @@ import {
   ScreenHeader,
   Text,
 } from '@/components/ui';
+import { nextDueDate } from '@/domain/payment/paymentSchedule';
 import { useToday } from '@/lib/hooks/useToday';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
@@ -31,6 +32,7 @@ export function SubscriptionsScreen() {
   const [filter, setFilter] = useState<StatusFilter>('all');
 
   const subscriptions = useSubscriptionStore((s) => s.subscriptions);
+  const payments = useSubscriptionStore((s) => s.payments);
   const status = useSubscriptionStore((s) => s.status);
   const error = useSubscriptionStore((s) => s.error);
   const loadIssues = useSubscriptionStore((s) => s.loadIssues);
@@ -38,7 +40,7 @@ export function SubscriptionsScreen() {
 
   const addSubscription = () => router.push('/subscription/new');
   const counts = countByStatus(subscriptions);
-  const visible = filterAndSortSubscriptions(subscriptions, filter, today);
+  const visible = filterAndSortSubscriptions(subscriptions, filter, payments);
 
   function renderContent() {
     if (status === 'idle' || status === 'loading') {
@@ -89,6 +91,7 @@ export function SubscriptionsScreen() {
               <SubscriptionListItem
                 key={subscription.id}
                 subscription={subscription}
+                nextDue={nextDueDate(subscription, payments)}
                 today={today}
                 divider={index > 0}
                 onPress={() =>

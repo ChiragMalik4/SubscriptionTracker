@@ -9,19 +9,25 @@ import {
   Button,
   Card,
   EmptyState,
+  IconButton,
   ListItem,
   LoadingState,
   Screen,
+  SectionHeader,
   Text,
 } from '@/components/ui';
-import { BILLING_CYCLE_LABELS, nextBillingDate, normalizeCost } from '@/domain/billing/billing';
+import { BILLING_CYCLE_LABELS, normalizeCost } from '@/domain/billing/billing';
 import { daysBetween } from '@/domain/date/isoDate';
+import { paymentDate } from '@/domain/payment/payment';
+import { type Payment } from '@/domain/payment/payment.types';
+import { nextDueDate } from '@/domain/payment/paymentSchedule';
 import { CATEGORY_LABELS } from '@/domain/subscription/subscription';
 import { displayDate, money, relativeDays } from '@/lib/format';
 import { useToday } from '@/lib/hooks/useToday';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
+import { usePayments } from '../hooks/usePayments';
 import { useSubscription } from '../hooks/useSubscription';
 import { pricePerCycle } from '../labels';
 
@@ -32,8 +38,12 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
   const styles = useThemedStyles(createStyles);
   const today = useToday();
   const { subscription, isLoading } = useSubscription(id);
+  const updateSubscription = useSubscriptionStore((s) => s.updateSubscription);
   const removeSubscription = useSubscriptionStore((s) => s.removeSubscription);
+  const removePayment = useSubscriptionStore((s) => s.removePayment);
+  const { payments, history } = usePayments(id);
   const [deleting, setDeleting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   if (isLoading) {
     return (
@@ -60,7 +70,32 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
 
   const { name, amount, billingCycle, anchorDate, category, status, notes } = subscription;
   const isActive = status === 'active';
-  const nextDate = nextBillingDate(anchorDate, billingCycle, today);
+  // Next unpaid occurrence (null when cancelled). Recording a payment moves it on.
+  const nextDue = nextDueDate(subscription, payments);
+  const daysUntilDue = nextDue === null ? 0 : daysBetween(today, nextDue);
+
+  // Cancelling only changes the status: payments are untouched and keep counting as history.
+  const cancelSubscription = async () => {
+    setCancelling(true);
+    try {
+      await updateSubscription(id, { status: 'cancelled' });
+    } catch (error) {
+      Alert.alert('Couldn’t cancel', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const confirmCancel = () => {
+    Alert.alert(
+      `Cancel ${name}?`,
+      'Are you sure you want to cancel this subscription? It will move to Cancelled. Your payment history will be preserved.',
+      [
+        { text: 'Keep subscription', style: 'cancel' },
+        { text: 'Cancel subscription', style: 'destructive', onPress: cancelSubscription },
+      ],
+    );
+  };
 
   const deleteSubscription = async () => {
     setDeleting(true);
@@ -73,12 +108,40 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
     }
   };
 
+  const confirmDeletePayment = (payment: Payment) => {
+    Alert.alert(
+      'Delete this payment?',
+      'It is removed from your history and spending. You can record it again.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await removePayment(payment.id);
+            } catch (error) {
+              Alert.alert(
+                'Couldn’t delete',
+                error instanceof Error ? error.message : 'Please try again.',
+              );
+            }
+          },
+        },
+      ],
+    );
+  };
+
   const confirmDelete = () => {
-    Alert.alert(`Delete ${name}?`, 'This removes it from SubTrack. This can’t be undone.', [
-      { text: 'Cancel', style: 'cancel' },
-      // Pass the async handler itself (RN ignores the returned promise; tests can await it).
-      { text: 'Delete', style: 'destructive', onPress: deleteSubscription },
-    ]);
+    Alert.alert(
+      `Delete ${name}?`,
+      'This permanently deletes it and its payment history, which will no longer count in Insights. To keep the history, cancel it instead. This can’t be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        // Pass the async handler itself (RN ignores the returned promise; tests can await it).
+        { text: 'Delete', style: 'destructive', onPress: deleteSubscription },
+      ],
+    );
   };
 
   return (
@@ -105,9 +168,11 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
         <Text variant="display" tabular numberOfLines={1} adjustsFontSizeToFit>
           {money(amount)}
         </Text>
-        {isActive ? (
-          <Text variant="bodySmall" tone="secondary">
-            {`Next billing ${displayDate(nextDate)} · ${relativeDays(daysBetween(today, nextDate))}`}
+        {nextDue !== null ? (
+          <Text variant="bodySmall" tone={daysUntilDue < 0 ? 'danger' : 'secondary'}>
+            {daysUntilDue < 0
+              ? `Payment overdue since ${displayDate(nextDue)}`
+              : `Next payment due ${displayDate(nextDue)} · ${relativeDays(daysUntilDue)}`}
           </Text>
         ) : null}
       </Card>
@@ -128,13 +193,73 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
         {notes ? <ListItem divider title="Notes" subtitle={notes} /> : null}
       </Card>
 
+      <View>
+        <SectionHeader title="Payments" />
+        <Card padding={history.length > 0 ? 'none' : 'default'}>
+          {history.length > 0 ? (
+            history.map((payment, index) => (
+              <ListItem
+                key={payment.id}
+                divider={index > 0}
+                title={money(payment.amount)}
+                subtitle={
+                  payment.status === 'paid'
+                    ? `Paid ${displayDate(paymentDate(payment))}`
+                    : `Failed attempt ${displayDate(paymentDate(payment))}`
+                }
+                caption={
+                  `For the ${displayDate(payment.dueDate)} billing date` +
+                  (payment.note ? ` · ${payment.note}` : '')
+                }
+                trailing={
+                  <View style={styles.paymentTrailing}>
+                    <Badge
+                      label={payment.status === 'paid' ? 'Paid' : 'Failed'}
+                      tone={payment.status === 'paid' ? 'success' : 'accent'}
+                    />
+                    <IconButton
+                      icon="trash-outline"
+                      accessibilityLabel={`Delete payment of ${displayDate(paymentDate(payment))}`}
+                      onPress={() => confirmDeletePayment(payment)}
+                    />
+                  </View>
+                }
+              />
+            ))
+          ) : (
+            <Text variant="bodySmall" tone="secondary" style={styles.center}>
+              No payments recorded yet.
+            </Text>
+          )}
+        </Card>
+      </View>
+
       <View style={styles.actions}>
+        {isActive ? (
+          <Button
+            label="Record payment"
+            icon="card-outline"
+            fullWidth
+            onPress={() => router.push({ pathname: '/subscription/[id]/payment', params: { id } })}
+          />
+        ) : null}
         <Button
           label="Edit subscription"
           icon="create-outline"
+          variant="secondary"
           fullWidth
           onPress={() => router.push({ pathname: '/subscription/[id]/edit', params: { id } })}
         />
+        {isActive ? (
+          <Button
+            label="Cancel subscription"
+            icon="close-circle-outline"
+            variant="secondary"
+            fullWidth
+            loading={cancelling}
+            onPress={confirmCancel}
+          />
+        ) : null}
         <Button
           label="Delete subscription"
           icon="trash-outline"
@@ -164,5 +289,13 @@ const createStyles = (theme: Theme) =>
     },
     actions: {
       gap: theme.spacing.md,
+    },
+    paymentTrailing: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: theme.spacing.xs,
+    },
+    center: {
+      textAlign: 'center',
     },
   });

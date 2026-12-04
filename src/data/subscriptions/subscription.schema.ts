@@ -8,9 +8,12 @@ import {
   SUBSCRIPTION_NOTES_MAX_LENGTH,
   SUBSCRIPTION_STATUSES,
 } from '@/domain/subscription/subscription';
+import { type Payment } from '@/domain/payment/payment.types';
 import { type Subscription } from '@/domain/subscription/subscription.types';
 
-const isoDateSchema = z.string().refine(isIsoDate, { message: 'Expected a YYYY-MM-DD date' });
+export const isoDateSchema = z
+  .string()
+  .refine(isIsoDate, { message: 'Expected a YYYY-MM-DD date' });
 
 /** A persisted subscription record (current version). */
 export const subscriptionSchema = z.object({
@@ -22,17 +25,25 @@ export const subscriptionSchema = z.object({
   category: z.enum(SUBSCRIPTION_CATEGORIES),
   status: z.enum(SUBSCRIPTION_STATUSES),
   notes: z.string().trim().max(SUBSCRIPTION_NOTES_MAX_LENGTH).optional(),
+  paymentsTrackedFrom: isoDateSchema,
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 });
 
-/** The stored envelope. Records stay `unknown` here so one bad record can't sink the rest. */
-export const persistedSubscriptionsSchema = z.object({
+/** Just the version of any stored envelope, read before migrating (other keys are kept). */
+export const persistedVersionSchema = z.looseObject({ version: z.int().positive() });
+
+/**
+ * The stored envelope (current version). Records stay `unknown` here so one bad record can't
+ * sink the rest.
+ */
+export const persistedDataSchema = z.object({
   version: z.int().positive(),
   subscriptions: z.array(z.unknown()),
+  payments: z.array(z.unknown()),
 });
 
-export type PersistedSubscriptions = { version: number; subscriptions: Subscription[] };
+export type PersistedData = { version: number; subscriptions: Subscription[]; payments: Payment[] };
 
 /**
  * Validates and normalises one record (trims text, drops unknown keys and empty notes).

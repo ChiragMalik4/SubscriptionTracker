@@ -15,8 +15,10 @@ export function AddSubscriptionScreen() {
     <SubscriptionFormScreen
       initialValues={createEmptyFormValues(today)}
       submitLabel="Save subscription"
-      onSubmit={async (input) => {
-        await addSubscription(input);
+      askInitialPayment
+      onSubmit={async (input, initialPayment) => {
+        // Saved atomically with the subscription when it was paid; nothing is assumed otherwise.
+        await addSubscription(input, initialPayment ?? null);
         router.back();
       }}
     />

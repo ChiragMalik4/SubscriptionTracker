@@ -3,7 +3,8 @@ import { Alert, type AlertButton } from 'react-native';
 
 import { subscriptionStore } from '@/store/useSubscriptionStore';
 import { renderWithProviders } from '@/test/render';
-import { buildSubscription } from '@/test/subscriptionFixtures';
+import { buildFailedPayment, buildPaidPayment } from '@/test/paymentFixtures';
+import { buildSubscription, buildSubscriptionInput } from '@/test/subscriptionFixtures';
 
 import { SubscriptionDetailsScreen } from './SubscriptionDetailsScreen';
 
@@ -16,6 +17,7 @@ jest.mock('expo-router', () => ({
 jest.mock('@react-native-async-storage/async-storage', () =>
   jest.requireActual('@react-native-async-storage/async-storage/jest/async-storage-mock'),
 );
+jest.mock('@/lib/hooks/useToday', () => ({ useToday: () => '2026-03-05' }));
 
 const initialState = subscriptionStore.getState();
 const netflix = buildSubscription({
@@ -45,6 +47,29 @@ async function pressAlertButton(alertSpy: jest.SpyInstance, text: string) {
   });
 }
 
+/**
+ * Saves an active monthly subscription with a paid (7 Jan) and a failed (7 Feb) payment through the
+ * real app store and repository (mocked device storage), so cancelling runs the real persistence path.
+ */
+async function saveSubscriptionWithHistory() {
+  subscriptionStore.setState({ subscriptions: [], payments: [] });
+  const { addSubscription, recordPayment } = subscriptionStore.getState();
+  const saved = await addSubscription(buildSubscriptionInput({ anchorDate: '2026-01-07' }));
+  await recordPayment(saved.id, {
+    dueDate: '2026-01-07',
+    amount: 64900,
+    status: 'paid',
+    paidOn: '2026-01-07',
+  });
+  await recordPayment(saved.id, {
+    dueDate: '2026-02-07',
+    amount: 64900,
+    status: 'failed',
+    attemptedOn: '2026-02-07',
+  });
+  return saved;
+}
+
 describe('SubscriptionDetailsScreen', () => {
   it('shows the subscription with derived costs', async () => {
     await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
@@ -55,7 +80,77 @@ describe('SubscriptionDetailsScreen', () => {
     expect(screen.getByText('₹216.33')).toBeOnTheScreen(); // monthly: 64900 × 4 / 12
     expect(screen.getByText('₹2,596.00')).toBeOnTheScreen(); // yearly
     expect(screen.getByText('Family plan')).toBeOnTheScreen();
-    expect(screen.getByText(/^Next billing /)).toBeOnTheScreen();
+    // Quarterly from 7 Jan, nothing recorded yet.
+    expect(screen.getByText('Payment overdue since 7 Jan 2026')).toBeOnTheScreen();
+    expect(screen.getByText('No payments recorded yet.')).toBeOnTheScreen();
+  });
+
+  it('lists payment history and moves the next due date past the latest paid occurrence', async () => {
+    subscriptionStore.setState({
+      payments: [
+        buildFailedPayment({
+          id: 'f',
+          subscriptionId: 'n',
+          dueDate: '2026-01-07',
+          attemptedOn: '2026-01-06',
+        }),
+        buildPaidPayment({
+          id: 'p',
+          subscriptionId: 'n',
+          dueDate: '2026-01-07',
+          paidOn: '2026-01-08',
+          amount: 59900, // the price at the time — kept after the price changed
+          note: 'UPI',
+        }),
+        buildPaidPayment({ id: 'other', subscriptionId: 'x', dueDate: '2026-02-07' }),
+      ],
+    });
+    await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+
+    expect(screen.getByText('Next payment due 7 Apr 2026 · in 33 days')).toBeOnTheScreen();
+    expect(screen.getByText('₹599.00')).toBeOnTheScreen();
+    expect(screen.getByText('Paid 8 Jan 2026')).toBeOnTheScreen();
+    expect(screen.getByText('For the 7 Jan 2026 billing date · UPI')).toBeOnTheScreen();
+    expect(screen.getByText('Failed attempt 6 Jan 2026')).toBeOnTheScreen();
+    expect(screen.getByText('Failed')).toBeOnTheScreen();
+    expect(screen.queryByText('Paid 7 Feb 2026')).toBeNull(); // another subscription's payment
+  });
+
+  it('opens the record-payment screen for active subscriptions only', async () => {
+    await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Record payment' }));
+    expect(mockRouter.push).toHaveBeenCalledWith({
+      pathname: '/subscription/[id]/payment',
+      params: { id: 'n' },
+    });
+
+    subscriptionStore.setState({ subscriptions: [{ ...netflix, status: 'cancelled' }] });
+    await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+    expect(screen.queryByRole('button', { name: 'Record payment' })).not.toBeOnTheScreen();
+    expect(screen.queryByText(/^Next payment due|^Payment overdue/)).toBeNull();
+  });
+
+  it('deletes a payment after confirmation', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    const removePayment = jest.fn().mockResolvedValue(undefined);
+    subscriptionStore.setState({
+      payments: [buildPaidPayment({ id: 'p', subscriptionId: 'n' })],
+      removePayment,
+    });
+    await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Delete payment of 7 Jan 2026' }));
+    expect(alert).toHaveBeenCalledWith(
+      'Delete this payment?',
+      expect.any(String),
+      expect.any(Array),
+    );
+    await pressAlertButton(alert, 'Cancel');
+    expect(removePayment).not.toHaveBeenCalled();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Delete payment of 7 Jan 2026' }));
+    await pressAlertButton(alert, 'Delete');
+    expect(removePayment).toHaveBeenCalledWith('p');
   });
 
   it('opens the edit screen', async () => {
@@ -67,12 +162,97 @@ describe('SubscriptionDetailsScreen', () => {
     });
   });
 
+  it('cancels after confirmation: moves to Cancelled and keeps the payment history', async () => {
+    const saved = await saveSubscriptionWithHistory();
+    const paymentsBefore = subscriptionStore.getState().payments;
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await renderWithProviders(<SubscriptionDetailsScreen id={saved.id} />);
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Cancel subscription' }));
+    expect(alert).toHaveBeenCalledWith(
+      'Cancel Netflix?',
+      'Are you sure you want to cancel this subscription? It will move to Cancelled. Your payment history will be preserved.',
+      expect.any(Array),
+    );
+    await pressAlertButton(alert, 'Cancel subscription');
+
+    const state = subscriptionStore.getState();
+    expect(state.subscriptions).toEqual([
+      expect.objectContaining({ id: saved.id, status: 'cancelled' }),
+    ]);
+    // Payment records are neither modified nor deleted.
+    expect(state.payments).toBe(paymentsBefore);
+    expect(state.payments).toHaveLength(2);
+
+    expect(screen.getByText('Cancelled')).toBeOnTheScreen();
+    expect(screen.getByText('Paid 7 Jan 2026')).toBeOnTheScreen();
+    expect(screen.getByText('Failed attempt 7 Feb 2026')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).not.toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Record payment' })).not.toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Delete subscription' })).toBeOnTheScreen();
+    expect(mockRouter.back).not.toHaveBeenCalled();
+  });
+
+  it('keeps the subscription active when the cancellation is not confirmed', async () => {
+    const updateSubscription = jest.fn();
+    subscriptionStore.setState({ updateSubscription });
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Cancel subscription' }));
+    await pressAlertButton(alert, 'Keep subscription');
+
+    expect(updateSubscription).not.toHaveBeenCalled();
+    expect(subscriptionStore.getState().subscriptions).toEqual([netflix]);
+  });
+
+  it('only changes the status when cancelling', async () => {
+    const updateSubscription = jest.fn().mockResolvedValue({ ...netflix, status: 'cancelled' });
+    subscriptionStore.setState({ updateSubscription });
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Cancel subscription' }));
+    await pressAlertButton(alert, 'Cancel subscription');
+
+    expect(updateSubscription).toHaveBeenCalledTimes(1);
+    expect(updateSubscription).toHaveBeenCalledWith('n', { status: 'cancelled' });
+  });
+
+  it('reports a failed cancellation and stays active', async () => {
+    subscriptionStore.setState({
+      updateSubscription: jest.fn().mockRejectedValue(new Error('Disk full')),
+    });
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Cancel subscription' }));
+    await pressAlertButton(alert, 'Cancel subscription');
+
+    expect(alert).toHaveBeenLastCalledWith('Couldn’t cancel', 'Disk full');
+    expect(screen.getByText('Active')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Cancel subscription' })).toBeEnabled();
+  });
+
+  it('offers no cancellation for an already-cancelled subscription', async () => {
+    subscriptionStore.setState({ subscriptions: [{ ...netflix, status: 'cancelled' }] });
+    await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).not.toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Edit subscription' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Delete subscription' })).toBeOnTheScreen();
+  });
+
   it('asks for confirmation and does nothing when cancelled', async () => {
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
     await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
 
     await fireEvent.press(screen.getByRole('button', { name: 'Delete subscription' }));
-    expect(alert).toHaveBeenCalledWith('Delete Netflix?', expect.any(String), expect.any(Array));
+    expect(alert).toHaveBeenCalledWith(
+      'Delete Netflix?',
+      expect.stringContaining('permanently deletes it and its payment history'),
+      expect.any(Array),
+    );
 
     await pressAlertButton(alert, 'Cancel');
     expect(subscriptionStore.getState().subscriptions).toEqual([netflix]);

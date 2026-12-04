@@ -1,14 +1,20 @@
 import { UnsupportedDataVersionError } from '@/data/persistence/migrate';
 import { createMemoryKeyValueStorage } from '@/data/storage/memoryKeyValueStorage';
+import { buildFailedPayment, buildPaidPayment, buildPaymentDraft } from '@/test/paymentFixtures';
 import { buildSubscription, buildSubscriptionInput } from '@/test/subscriptionFixtures';
 
 import {
   createSubscriptionRepository,
+  migrationBackupKey,
+  PaymentNotFoundError,
+  PaymentRejectedError,
+  PaymentValidationError,
   SUBSCRIPTIONS_BACKUP_KEY,
   SUBSCRIPTIONS_STORAGE_KEY,
   SubscriptionNotFoundError,
   SubscriptionValidationError,
 } from './subscriptionRepository';
+import { SUBSCRIPTIONS_DATA_VERSION } from './subscriptionMigrations';
 
 const NOW = new Date('2026-04-01T10:00:00.000Z');
 
@@ -26,13 +32,20 @@ function setup(initial: Record<string, string> = {}) {
   return { storage, repository, stored };
 }
 
-const envelope = (subscriptions: unknown[], version = 1) =>
-  JSON.stringify({ version, subscriptions });
+const envelope = (
+  subscriptions: unknown[],
+  version = SUBSCRIPTIONS_DATA_VERSION,
+  payments: unknown[] = [],
+) => JSON.stringify({ version, subscriptions, payments });
 
 describe('subscription repository — CRUD', () => {
   it('starts empty when nothing is stored', async () => {
     const { repository } = setup();
-    await expect(repository.load()).resolves.toEqual({ subscriptions: [], issues: [] });
+    await expect(repository.load()).resolves.toEqual({
+      subscriptions: [],
+      payments: [],
+      issues: [],
+    });
   });
 
   it('creates a record with id and timestamps, persisted in a versioned envelope', async () => {
@@ -42,10 +55,12 @@ describe('subscription repository — CRUD', () => {
     expect(created).toEqual({
       ...buildSubscriptionInput(),
       id: 'id-1',
+      // The current billing period's occurrence (7 Mar for a 7th-of-month plan on 1 Apr).
+      paymentsTrackedFrom: '2026-03-07',
       createdAt: NOW.toISOString(),
       updatedAt: NOW.toISOString(),
     });
-    expect(stored()).toEqual({ version: 1, subscriptions: [created] });
+    expect(stored()).toEqual({ version: 2, subscriptions: [created], payments: [] });
   });
 
   it('reads records back by id and in full', async () => {
@@ -144,6 +159,7 @@ describe('subscription repository — corrupted or invalid stored data', () => {
 
     await expect(repository.load()).resolves.toEqual({
       subscriptions: [],
+      payments: [],
       issues: [{ kind: 'corrupted' }],
     });
     expect(storage.snapshot()[SUBSCRIPTIONS_BACKUP_KEY]).toBe(raw);
@@ -163,6 +179,7 @@ describe('subscription repository — corrupted or invalid stored data', () => {
 
     await expect(repository.load()).resolves.toEqual({
       subscriptions: [good],
+      payments: [],
       issues: [{ kind: 'invalid-records', count: 3 }],
     });
     expect(storage.snapshot()[SUBSCRIPTIONS_BACKUP_KEY]).toBe(raw);
@@ -172,7 +189,7 @@ describe('subscription repository — corrupted or invalid stored data', () => {
     const { repository, stored, storage } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: '{bad' });
     const created = await repository.create(buildSubscriptionInput());
 
-    expect(stored()).toEqual({ version: 1, subscriptions: [created] });
+    expect(stored()).toEqual({ version: 2, subscriptions: [created], payments: [] });
     expect(storage.snapshot()[SUBSCRIPTIONS_BACKUP_KEY]).toBe('{bad');
   });
 
@@ -205,5 +222,348 @@ describe('subscription repository — concurrency', () => {
     const created = repository.create(buildSubscriptionInput());
     await expect(failed).rejects.toBeInstanceOf(SubscriptionNotFoundError);
     await expect(created).resolves.toMatchObject({ name: 'Netflix' });
+  });
+});
+
+/** A v1 record (before payment tracking): no `paymentsTrackedFrom`. */
+function v1Record(overrides: Record<string, unknown> = {}) {
+  const { paymentsTrackedFrom: _omitted, ...record } = buildSubscription();
+  return { ...record, ...overrides };
+}
+
+const v1Envelope = (subscriptions: unknown[]) => JSON.stringify({ version: 1, subscriptions });
+
+describe('subscription repository — v1 → v2 upgrade', () => {
+  it('keeps every subscription, starts an empty history and persists the upgrade', async () => {
+    const raw = v1Envelope([v1Record({ id: 'a' }), v1Record({ id: 'b', status: 'cancelled' })]);
+    const { repository, stored } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: raw });
+
+    const { subscriptions, payments, issues } = await repository.load();
+
+    // 1 Apr: tracking starts at the next upcoming occurrence (7 Apr) — nothing overdue, no backfill.
+    expect(subscriptions).toEqual([
+      { ...v1Record({ id: 'a' }), paymentsTrackedFrom: '2026-04-07' },
+      { ...v1Record({ id: 'b', status: 'cancelled' }), paymentsTrackedFrom: '2026-04-07' },
+    ]);
+    expect(payments).toEqual([]);
+    expect(issues).toEqual([]);
+    expect(stored()).toEqual({ version: 2, subscriptions, payments: [] });
+  });
+
+  it('backs up the v1 data before writing v2', async () => {
+    const raw = v1Envelope([v1Record()]);
+    const { repository, storage } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: raw });
+    await repository.load();
+
+    expect(storage.snapshot()[migrationBackupKey(1)]).toBe(raw);
+    expect(storage.snapshot()[SUBSCRIPTIONS_BACKUP_KEY]).toBeUndefined();
+  });
+
+  it('upgrades once: later launches neither re-migrate nor move the tracking start', async () => {
+    const raw = v1Envelope([v1Record()]);
+    const storage = createMemoryKeyValueStorage({ [SUBSCRIPTIONS_STORAGE_KEY]: raw });
+    const first = createSubscriptionRepository(storage, { now: () => NOW });
+    const [migrated] = (await first.load()).subscriptions;
+
+    const muchLater = createSubscriptionRepository(storage, {
+      now: () => new Date('2026-09-01T10:00:00.000Z'),
+    });
+    expect((await muchLater.load()).subscriptions).toEqual([migrated]);
+    expect(storage.snapshot()[migrationBackupKey(1)]).toBe(raw);
+  });
+
+  it('keeps valid records and backs up invalid ones while upgrading', async () => {
+    const raw = v1Envelope([v1Record({ id: 'good' }), v1Record({ id: 'bad', amount: 'lots' })]);
+    const { repository, storage, stored } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: raw });
+
+    const { subscriptions, issues } = await repository.load();
+    expect(subscriptions.map((s) => s.id)).toEqual(['good']);
+    expect(issues).toEqual([{ kind: 'invalid-records', count: 1 }]);
+    expect(storage.snapshot()[SUBSCRIPTIONS_BACKUP_KEY]).toBe(raw);
+    expect(storage.snapshot()[migrationBackupKey(1)]).toBe(raw);
+    expect(stored().subscriptions).toHaveLength(1);
+  });
+});
+
+describe('subscription repository — payments', () => {
+  it('creates a subscription and its initial payment in one write', async () => {
+    const { repository, stored } = setup();
+    const { subscription, payment } = await repository.createWithPayment(buildSubscriptionInput(), {
+      status: 'paid',
+      paidOn: '2026-03-08',
+      amount: 64900,
+    });
+
+    expect(payment).toEqual({
+      id: 'id-2',
+      subscriptionId: subscription.id,
+      dueDate: subscription.paymentsTrackedFrom, // 7 Mar: the current period's occurrence
+      amount: 64900,
+      subscriptionName: 'Netflix',
+      category: 'entertainment',
+      status: 'paid',
+      paidOn: '2026-03-08',
+      createdAt: NOW.toISOString(),
+      updatedAt: NOW.toISOString(),
+    });
+    expect(stored()).toEqual({ version: 2, subscriptions: [subscription], payments: [payment] });
+  });
+
+  it('saves neither record when the initial payment is invalid', async () => {
+    const { repository, stored } = setup();
+    await expect(
+      repository.createWithPayment(buildSubscriptionInput(), {
+        status: 'paid',
+        paidOn: '2026-04-02', // tomorrow
+        amount: 64900,
+      }),
+    ).rejects.toBeInstanceOf(PaymentRejectedError);
+    await expect(
+      repository.createWithPayment(buildSubscriptionInput(), {
+        status: 'paid',
+        paidOn: '2026-03-08',
+        amount: -5,
+      }),
+    ).rejects.toBeInstanceOf(PaymentValidationError);
+    expect(stored()).toBeUndefined();
+  });
+
+  it('records renewals with name and category snapshots', async () => {
+    const { repository } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: envelope([buildSubscription()]) });
+    const renewal = await repository.recordPayment(
+      'sub-1',
+      buildPaymentDraft({ dueDate: '2026-02-07', paidOn: '2026-02-07', note: 'Card' }),
+    );
+    expect(renewal).toMatchObject({
+      subscriptionId: 'sub-1',
+      dueDate: '2026-02-07',
+      subscriptionName: 'Netflix',
+      category: 'entertainment',
+      note: 'Card',
+    });
+    expect((await repository.load()).payments).toEqual([renewal]);
+  });
+
+  it('rejects payments for unknown subscriptions or off-schedule dates without writing', async () => {
+    const raw = envelope([buildSubscription()]);
+    const { repository, storage } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: raw });
+
+    await expect(repository.recordPayment('missing', buildPaymentDraft())).rejects.toBeInstanceOf(
+      SubscriptionNotFoundError,
+    );
+    await expect(
+      repository.recordPayment('sub-1', buildPaymentDraft({ dueDate: '2026-02-08' })),
+    ).rejects.toMatchObject({ reason: 'not-a-billing-date' });
+    expect(storage.snapshot()[SUBSCRIPTIONS_STORAGE_KEY]).toBe(raw);
+  });
+
+  it('rejects a second successful payment for the same occurrence', async () => {
+    const { repository } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: envelope([buildSubscription()]) });
+    await repository.recordPayment('sub-1', buildPaymentDraft());
+    await expect(repository.recordPayment('sub-1', buildPaymentDraft())).rejects.toMatchObject({
+      reason: 'duplicate',
+    });
+    expect((await repository.load()).payments).toHaveLength(1);
+  });
+
+  it('accepts only one of two concurrent successful payments for an occurrence', async () => {
+    const { repository } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: envelope([buildSubscription()]) });
+    const results = await Promise.allSettled([
+      repository.recordPayment('sub-1', buildPaymentDraft()),
+      repository.recordPayment('sub-1', buildPaymentDraft({ paidOn: '2026-01-08' })),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+    expect((await repository.load()).payments).toHaveLength(1);
+  });
+
+  it('allows failed attempts before a success for the same occurrence', async () => {
+    const { repository } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: envelope([buildSubscription()]) });
+    const attempt = { status: 'failed', attemptedOn: '2026-01-07' } as const;
+    await repository.recordPayment('sub-1', buildPaymentDraft(attempt));
+    await repository.recordPayment(
+      'sub-1',
+      buildPaymentDraft({ ...attempt, attemptedOn: '2026-01-08' }),
+    );
+    await repository.recordPayment('sub-1', buildPaymentDraft({ paidOn: '2026-01-09' }));
+    const statuses = (await repository.load()).payments.map((p) => p.status);
+    expect(statuses).toEqual(['failed', 'failed', 'paid']);
+  });
+
+  it('keeps payment history when the subscription is cancelled or repriced', async () => {
+    const { repository } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: envelope([buildSubscription()]) });
+    const payment = await repository.recordPayment('sub-1', buildPaymentDraft());
+
+    await repository.update('sub-1', {
+      amount: 79900,
+      name: 'Netflix Premium',
+      category: 'other',
+      status: 'cancelled',
+    });
+    const { payments } = await repository.load();
+    expect(payments).toEqual([payment]);
+    expect(payments[0]).toMatchObject({ amount: 64900, subscriptionName: 'Netflix' });
+  });
+
+  it("deletes a subscription together with all of its payments, leaving others' alone", async () => {
+    const other = buildSubscription({ id: 'sub-2', name: 'Spotify' });
+    const { repository, stored } = setup({
+      [SUBSCRIPTIONS_STORAGE_KEY]: envelope([buildSubscription(), other]),
+    });
+    await repository.recordPayment('sub-1', buildPaymentDraft());
+    await repository.recordPayment(
+      'sub-1',
+      buildPaymentDraft({ dueDate: '2026-02-07', status: 'failed', attemptedOn: '2026-02-07' }),
+    );
+    const kept = await repository.recordPayment('sub-2', buildPaymentDraft());
+
+    await repository.remove('sub-1');
+
+    expect(stored()).toEqual({ version: 2, subscriptions: [other], payments: [kept] });
+  });
+
+  it('deletes nothing when the write fails: subscription and payments stay together', async () => {
+    const memory = createMemoryKeyValueStorage({
+      [SUBSCRIPTIONS_STORAGE_KEY]: envelope([buildSubscription()], 2, [
+        buildPaidPayment({ id: 'p1' }),
+      ]),
+    });
+    const before = memory.snapshot();
+    const failingWrites = {
+      getItem: memory.getItem,
+      removeItem: memory.removeItem,
+      setItem: () => Promise.reject(new Error('Disk full')),
+    };
+    const repository = createSubscriptionRepository(failingWrites, { now: () => NOW });
+
+    await expect(repository.remove('sub-1')).rejects.toThrow('Disk full');
+    expect(memory.snapshot()).toEqual(before);
+    const { subscriptions, payments } = await repository.load();
+    expect(subscriptions.map((s) => s.id)).toEqual(['sub-1']);
+    expect(payments.map((p) => p.id)).toEqual(['p1']);
+  });
+
+  it('keeps the tracking start when the subscription is edited', async () => {
+    const { repository } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: envelope([buildSubscription()]) });
+    const updated = await repository.update('sub-1', { anchorDate: '2026-02-15' });
+    expect(updated.paymentsTrackedFrom).toBe('2026-01-07');
+  });
+
+  it('removes a payment to correct a mistake', async () => {
+    const { repository } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: envelope([buildSubscription()]) });
+    const payment = await repository.recordPayment('sub-1', buildPaymentDraft());
+    await repository.removePayment(payment.id);
+    expect((await repository.load()).payments).toEqual([]);
+    await expect(repository.removePayment(payment.id)).rejects.toBeInstanceOf(PaymentNotFoundError);
+    // The occurrence can be recorded again.
+    await expect(repository.recordPayment('sub-1', buildPaymentDraft())).resolves.toBeDefined();
+  });
+
+  it('skips invalid and duplicate successful payments on load and backs up the original', async () => {
+    const good = buildPaidPayment({ id: 'p1' });
+    const raw = envelope([buildSubscription()], 2, [
+      good,
+      buildPaidPayment({ id: 'p2' }),
+      { ...buildFailedPayment({ id: 'p3' }), amount: -1 },
+    ]);
+    const { repository, storage } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: raw });
+
+    const { payments, issues } = await repository.load();
+    expect(payments).toEqual([good]);
+    expect(issues).toEqual([{ kind: 'invalid-records', count: 2 }]);
+    expect(storage.snapshot()[SUBSCRIPTIONS_BACKUP_KEY]).toBe(raw);
+  });
+
+  it('hides payments without a loaded subscription but never deletes them', async () => {
+    const orphan = buildPaidPayment({ id: 'orphan', subscriptionId: 'deleted' });
+    const own = buildPaidPayment({ id: 'own' });
+    const { repository, stored } = setup({
+      [SUBSCRIPTIONS_STORAGE_KEY]: envelope([buildSubscription()], 2, [orphan, own]),
+    });
+
+    expect(await repository.load()).toEqual({
+      subscriptions: [buildSubscription()],
+      payments: [own],
+      issues: [],
+    });
+    await repository.update('sub-1', { notes: 'x' });
+    expect(stored().payments).toEqual([orphan, own]);
+  });
+
+  it('never deletes the payments of a subscription record that failed validation', async () => {
+    const good = buildSubscription({ id: 'sub-1' });
+    const unreadable = { ...buildSubscription({ id: 'sub-2' }), amount: 'lots' };
+    const goodPayment = buildPaidPayment({ id: 'p1', subscriptionId: 'sub-1' });
+    const history = [
+      buildPaidPayment({ id: 'p2', subscriptionId: 'sub-2' }),
+      buildFailedPayment({ id: 'p3', subscriptionId: 'sub-2' }),
+    ];
+    const raw = envelope([good, unreadable], 2, [goodPayment, ...history]);
+    const { repository, storage, stored } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: raw });
+
+    // Partial load: the unreadable subscription and its payments are hidden and reported.
+    expect(await repository.load()).toEqual({
+      subscriptions: [good],
+      payments: [goodPayment],
+      issues: [{ kind: 'invalid-records', count: 1 }],
+    });
+    expect(storage.snapshot()[SUBSCRIPTIONS_BACKUP_KEY]).toBe(raw);
+
+    // Writes — even after the unreadable record itself is gone and the list looks complete —
+    // keep that history in storage.
+    await repository.update('sub-1', { notes: 'first write' });
+    await repository.update('sub-1', { notes: 'second write' });
+    await repository.recordPayment('sub-1', buildPaymentDraft({ dueDate: '2026-02-07' }));
+    expect(stored().payments).toEqual(expect.arrayContaining(history));
+
+    // Deleting the readable subscription removes only its own payments.
+    await repository.remove('sub-1');
+    expect(stored().payments).toEqual(history);
+  });
+
+  it('writes nothing when storage cannot be read', async () => {
+    const raw = envelope([buildSubscription()], 2, [buildPaidPayment()]);
+    const memory = createMemoryKeyValueStorage({ [SUBSCRIPTIONS_STORAGE_KEY]: raw });
+    const setItem = jest.fn(memory.setItem);
+    const unreadable = {
+      getItem: () => Promise.reject(new Error('I/O error')),
+      setItem,
+      removeItem: memory.removeItem,
+    };
+    const repository = createSubscriptionRepository(unreadable, { now: () => NOW });
+
+    await expect(repository.load()).rejects.toThrow('I/O error');
+    await expect(repository.update('sub-1', { notes: 'x' })).rejects.toThrow('I/O error');
+    await expect(repository.remove('sub-1')).rejects.toThrow('I/O error');
+    expect(setItem).not.toHaveBeenCalled();
+    expect(memory.snapshot()[SUBSCRIPTIONS_STORAGE_KEY]).toBe(raw);
+  });
+
+  it('backs up payment history from an unreadable envelope before any write replaces it', async () => {
+    const raw = JSON.stringify({
+      version: 2,
+      subscriptions: [buildSubscription()],
+      payments: { not: 'a list' },
+    });
+    const { repository, storage } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: raw });
+
+    expect((await repository.load()).issues).toEqual([{ kind: 'corrupted' }]);
+    await repository.create(buildSubscriptionInput({ name: 'New' }));
+    expect(storage.snapshot()[SUBSCRIPTIONS_BACKUP_KEY]).toBe(raw);
+  });
+
+  it('never gives a new subscription the id of hidden payments', async () => {
+    const orphan = buildPaidPayment({ id: 'orphan', subscriptionId: 'taken' });
+    const storage = createMemoryKeyValueStorage({
+      [SUBSCRIPTIONS_STORAGE_KEY]: envelope([], 2, [orphan]),
+    });
+    const ids = ['taken', 'fresh'];
+    const repository = createSubscriptionRepository(storage, {
+      now: () => NOW,
+      generateId: () => ids.shift() ?? 'later',
+    });
+
+    const created = await repository.create(buildSubscriptionInput());
+    expect(created.id).toBe('fresh');
+    expect((await repository.load()).payments).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import { fireEvent, screen } from '@testing-library/react-native';
 
 import { subscriptionStore } from '@/store/useSubscriptionStore';
+import { buildFailedPayment, buildPaidPayment } from '@/test/paymentFixtures';
 import { renderWithProviders } from '@/test/render';
 import { buildSubscription } from '@/test/subscriptionFixtures';
 
@@ -28,6 +29,7 @@ const spotify = buildSubscription({
   amount: 11900,
   category: 'music',
   anchorDate: '2026-03-01',
+  paymentsTrackedFrom: '2026-03-01',
 });
 const domain = buildSubscription({
   id: 'domain',
@@ -36,6 +38,7 @@ const domain = buildSubscription({
   billingCycle: 'yearly',
   category: 'utilities',
   anchorDate: '2025-12-20',
+  paymentsTrackedFrom: '2025-12-20',
 });
 const adobe = buildSubscription({
   id: 'adobe',
@@ -44,6 +47,23 @@ const adobe = buildSubscription({
   anchorDate: '2026-01-06',
   status: 'cancelled',
 });
+const subscriptions = [netflix, spotify, domain, adobe];
+
+const paid = (subscriptionId: string, dueDate: string, paidOn: string, amount: number) =>
+  buildPaidPayment({ id: `${subscriptionId}-${dueDate}`, subscriptionId, dueDate, paidOn, amount });
+
+const payments = [
+  paid('netflix', '2026-01-07', '2026-01-07', 64900),
+  paid('netflix', '2026-02-07', '2026-02-04', 64900), // paid early, inside 1–5 Feb
+  paid('spotify', '2026-03-01', '2026-03-01', 11900),
+  paid('domain', '2025-12-20', '2025-12-20', 120000),
+  buildFailedPayment({
+    id: 'f',
+    subscriptionId: 'adobe',
+    attemptedOn: '2026-03-02',
+    amount: 167500,
+  }),
+];
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -76,43 +96,48 @@ describe('HomeScreen', () => {
     expect(mockRouter.push).toHaveBeenCalledWith('/subscription/new');
   });
 
-  it('summarises real spend from active subscriptions only', async () => {
-    setStore({ status: 'ready', subscriptions: [netflix, spotify, domain, adobe] });
+  it('summarises normalised spend from active subscriptions', async () => {
+    setStore({ status: 'ready', subscriptions, payments });
     await renderWithProviders(<HomeScreen />);
 
-    // Normalised: 649 + 119 + 1,200 / 12 a month. Adobe is cancelled.
+    // 649 + 119 + 1,200 / 12 a month. Adobe is cancelled.
     expect(screen.getAllByText('₹868.00')).toHaveLength(2); // summary + stat card
     expect(screen.getByText('₹10,416.00 a year, averaged across billing cycles')).toBeOnTheScreen();
     expect(screen.getByText('3')).toBeOnTheScreen();
-    expect(screen.queryByText('Adobe')).toBeNull();
   });
 
-  it('labels the month-over-month badge as actual charges', async () => {
-    setStore({ status: 'ready', subscriptions: [netflix, spotify, domain, adobe] });
+  it('compares successful payments this month to date with the same days last month', async () => {
+    setStore({ status: 'ready', subscriptions, payments });
     await renderWithProviders(<HomeScreen />);
 
-    // March: Netflix + Spotify; February: Netflix only.
-    expect(screen.getByText('Charged in Mar')).toBeOnTheScreen();
-    expect(screen.getByText('₹768.00')).toBeOnTheScreen();
-    expect(screen.getByLabelText('Up 18% from charges in Feb')).toBeOnTheScreen();
-    expect(screen.getByText('Actual charges vs ₹649.00 in Feb')).toBeOnTheScreen();
+    expect(screen.getByText('Paid in Mar so far')).toBeOnTheScreen();
+    // Spotify's ₹119 — Adobe's failed ₹1,675 attempt never counts.
+    expect(screen.getAllByText('₹119.00').length).toBeGreaterThan(0);
+    expect(screen.queryByText('₹1,794.00')).toBeNull();
+    expect(screen.getByLabelText('Down 82% from the same days last month')).toBeOnTheScreen();
+    expect(
+      screen.getByText('Successful payments vs ₹649.00 paid 1 Feb 2026 – 5 Feb 2026'),
+    ).toBeOnTheScreen();
   });
 
-  it('hides the badge when last month had no charges', async () => {
-    setStore({ status: 'ready', subscriptions: [spotify] });
+  it('hides the badge when nothing was paid in the comparison span', async () => {
+    setStore({ status: 'ready', subscriptions: [spotify], payments: [] });
     await renderWithProviders(<HomeScreen />);
 
-    expect(screen.getByText('No charges in Feb to compare with')).toBeOnTheScreen();
-    expect(screen.queryByLabelText(/from charges in Feb/)).toBeNull();
+    expect(
+      screen.getByText('No payments 1 Feb 2026 – 5 Feb 2026 to compare with'),
+    ).toBeOnTheScreen();
+    expect(screen.queryByLabelText(/same days last month/)).toBeNull();
   });
 
-  it('lists upcoming renewals soonest first and navigates', async () => {
-    setStore({ status: 'ready', subscriptions: [spotify, domain, netflix, adobe] });
+  it('lists each next unpaid renewal soonest first and navigates', async () => {
+    setStore({ status: 'ready', subscriptions, payments });
     await renderWithProviders(<HomeScreen />);
 
     expect(screen.getByText('Renews in 2 days')).toBeOnTheScreen(); // Netflix, 7 Mar
-    expect(screen.getByText('Renews in 27 days')).toBeOnTheScreen(); // Spotify, 1 Apr
+    expect(screen.getByText('Renews in 27 days')).toBeOnTheScreen(); // Spotify, 1 Apr (Mar is paid)
     expect(screen.queryByText('Domain')).toBeNull(); // December: outside 30 days
+    expect(screen.queryByText('Adobe')).toBeNull();
     const names = screen.getAllByText(/^(Netflix|Spotify)$/).map((node) => node.props.children);
     expect(names).toEqual(['Netflix', 'Spotify']);
 
@@ -126,9 +151,11 @@ describe('HomeScreen', () => {
     expect(mockRouter.navigate).toHaveBeenCalledWith('/subscriptions');
   });
 
-  it('says when nothing renews soon', async () => {
-    setStore({ status: 'ready', subscriptions: [domain] });
+  it('shows one overdue entry per unpaid subscription, not a backlog', async () => {
+    setStore({ status: 'ready', subscriptions: [netflix], payments: [] });
     await renderWithProviders(<HomeScreen />);
-    expect(screen.getByText('No renewals in the next 30 days.')).toBeOnTheScreen();
+
+    expect(screen.getByText('Overdue since 7 Jan 2026')).toBeOnTheScreen();
+    expect(screen.getAllByText('Netflix')).toHaveLength(1);
   });
 });

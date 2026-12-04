@@ -1,7 +1,21 @@
 import { ZodError } from 'zod';
 
+import { assertValidPayment, parsePayment } from '@/data/payments/payment.schema';
 import { migrate, UnsupportedDataVersionError } from '@/data/persistence/migrate';
 import { type KeyValueStorage } from '@/data/storage/keyValueStorage';
+import { type IsoDate, toIsoDate } from '@/domain/date/isoDate';
+import { isPaid } from '@/domain/payment/payment';
+import {
+  type InitialPaymentDraft,
+  type Payment,
+  type PaymentDraft,
+} from '@/domain/payment/payment.types';
+import {
+  checkPayment,
+  initialOccurrence,
+  PAYMENT_REJECTION_MESSAGES,
+  type PaymentRejection,
+} from '@/domain/payment/paymentSchedule';
 import {
   type Subscription,
   type SubscriptionChanges,
@@ -11,22 +25,30 @@ import {
 import {
   assertValidSubscription,
   parseSubscription,
-  type PersistedSubscriptions,
-  persistedSubscriptionsSchema,
+  type PersistedData,
+  persistedDataSchema,
+  persistedVersionSchema,
 } from './subscription.schema';
-import { SUBSCRIPTIONS_DATA_VERSION, subscriptionMigrations } from './subscriptionMigrations';
+import { createSubscriptionMigrations, SUBSCRIPTIONS_DATA_VERSION } from './subscriptionMigrations';
 
 export const SUBSCRIPTIONS_STORAGE_KEY = 'subtrack/subscriptions';
 /** Raw copy of unreadable data, kept so a bad load never silently destroys user data. */
 export const SUBSCRIPTIONS_BACKUP_KEY = `${SUBSCRIPTIONS_STORAGE_KEY}/backup`;
+/** Raw copy of data as it was before a version upgrade, e.g. `subtrack/subscriptions/backup-v1`. */
+export const migrationBackupKey = (fromVersion: number) =>
+  `${SUBSCRIPTIONS_STORAGE_KEY}/backup-v${fromVersion}`;
 
 export type LoadIssue =
   /** The stored blob could not be read at all; it was backed up and the list starts empty. */
   | { kind: 'corrupted' }
-  /** Some records failed validation and were skipped; the original blob was backed up. */
+  /** Some subscription/payment records failed validation and were skipped; the blob was backed up. */
   | { kind: 'invalid-records'; count: number };
 
-export type LoadResult = { subscriptions: Subscription[]; issues: LoadIssue[] };
+export type LoadResult = {
+  subscriptions: Subscription[];
+  payments: Payment[];
+  issues: LoadIssue[];
+};
 
 export class SubscriptionNotFoundError extends Error {
   constructor(readonly id: string) {
@@ -35,22 +57,56 @@ export class SubscriptionNotFoundError extends Error {
   }
 }
 
+export class PaymentNotFoundError extends Error {
+  constructor(readonly id: string) {
+    super(`Payment not found: ${id}`);
+    this.name = 'PaymentNotFoundError';
+  }
+}
+
+const describeIssues = (issues: ZodError['issues']) =>
+  issues.map((i) => `${i.path.join('.') || 'record'}: ${i.message}`).join('; ');
+
 export class SubscriptionValidationError extends Error {
   constructor(readonly issues: ZodError['issues']) {
-    super(
-      `Invalid subscription: ${issues.map((i) => `${i.path.join('.') || 'record'}: ${i.message}`).join('; ')}`,
-    );
+    super(`Invalid subscription: ${describeIssues(issues)}`);
     this.name = 'SubscriptionValidationError';
   }
 }
 
+export class PaymentValidationError extends Error {
+  constructor(readonly issues: ZodError['issues']) {
+    super(`Invalid payment: ${describeIssues(issues)}`);
+    this.name = 'PaymentValidationError';
+  }
+}
+
+/** A payment that breaks a business rule (not on the schedule, future-dated, duplicate). */
+export class PaymentRejectedError extends Error {
+  constructor(readonly reason: PaymentRejection) {
+    super(PAYMENT_REJECTION_MESSAGES[reason]);
+    this.name = 'PaymentRejectedError';
+  }
+}
+
 export interface SubscriptionRepository {
-  /** Reads all subscriptions, recovering from corrupt data where possible. */
+  /** Reads subscriptions and payments, recovering from corrupt data where possible. */
   load(): Promise<LoadResult>;
   getById(id: string): Promise<Subscription | undefined>;
   create(input: SubscriptionInput): Promise<Subscription>;
+  /** Creates a subscription and its initial payment in one write: both are saved or neither. */
+  createWithPayment(
+    input: SubscriptionInput,
+    initialPayment: InitialPaymentDraft,
+  ): Promise<{ subscription: Subscription; payment: Payment }>;
   update(id: string, changes: SubscriptionChanges): Promise<Subscription>;
+  /**
+   * Permanently deletes the subscription and every payment recorded for it, in one write.
+   * (Cancelling is an update and keeps the history.)
+   */
   remove(id: string): Promise<void>;
+  recordPayment(subscriptionId: string, draft: PaymentDraft): Promise<Payment>;
+  removePayment(id: string): Promise<void>;
 }
 
 type RepositoryOptions = {
@@ -62,7 +118,7 @@ function defaultId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function validate(record: unknown): Subscription {
+function validateSubscription(record: unknown): Subscription {
   try {
     return assertValidSubscription(record);
   } catch (error) {
@@ -71,15 +127,29 @@ function validate(record: unknown): Subscription {
   }
 }
 
+function validatePayment(record: unknown): Payment {
+  try {
+    return assertValidPayment(record);
+  } catch (error) {
+    if (error instanceof ZodError) throw new PaymentValidationError(error.issues);
+    throw error;
+  }
+}
+
+type Collections = { subscriptions: Subscription[]; payments: Payment[] };
+
 /**
- * Subscriptions stored as one versioned JSON envelope under a single key.
- * Every operation runs through a queue, so concurrent writes can't overwrite each other.
+ * Subscriptions and their payments, stored as one versioned JSON envelope under a single key, so
+ * related changes (a subscription with its initial payment) are written atomically.
+ * Every operation runs through a queue, so concurrent writes can't overwrite each other — which is
+ * also what makes the duplicate-payment check race-free.
  */
 export function createSubscriptionRepository(
   storage: KeyValueStorage,
   { now = () => new Date(), generateId = defaultId }: RepositoryOptions = {},
 ): SubscriptionRepository {
   let queue: Promise<unknown> = Promise.resolve();
+  const today = (): IsoDate => toIsoDate(now());
 
   function exclusive<T>(task: () => Promise<T>): Promise<T> {
     const run = queue.then(task, task);
@@ -93,85 +163,219 @@ export function createSubscriptionRepository(
     }
   }
 
-  async function read(): Promise<LoadResult> {
-    const raw = await storage.getItem(SUBSCRIPTIONS_STORAGE_KEY);
-    if (raw === null) return { subscriptions: [], issues: [] };
+  async function write({ subscriptions, payments }: Collections): Promise<void> {
+    const envelope: PersistedData = {
+      version: SUBSCRIPTIONS_DATA_VERSION,
+      subscriptions,
+      payments,
+    };
+    await storage.setItem(SUBSCRIPTIONS_STORAGE_KEY, JSON.stringify(envelope));
+  }
 
-    let records: unknown[];
+  /**
+   * `result` is what callers see; `stored` is what a following write must keep. They differ only
+   * by payments without a loaded subscription: hidden from callers but always kept in storage.
+   */
+  async function read(): Promise<{ result: LoadResult; stored: Collections }> {
+    const loaded = (result: LoadResult, stored: Collections = result) => ({ result, stored });
+    const raw = await storage.getItem(SUBSCRIPTIONS_STORAGE_KEY);
+    if (raw === null) return loaded({ subscriptions: [], payments: [], issues: [] });
+
+    let envelope: { subscriptions: unknown[]; payments: unknown[] };
+    let upgradedFrom: number | null = null;
     try {
-      const envelope = persistedSubscriptionsSchema.parse(JSON.parse(raw));
-      const migrated = persistedSubscriptionsSchema.parse(
-        migrate(envelope, envelope.version, SUBSCRIPTIONS_DATA_VERSION, subscriptionMigrations),
+      const data: unknown = JSON.parse(raw);
+      const { version } = persistedVersionSchema.parse(data);
+      const migrations = createSubscriptionMigrations({ today: today() });
+      envelope = persistedDataSchema.parse(
+        migrate(data, version, SUBSCRIPTIONS_DATA_VERSION, migrations),
       );
-      records = migrated.subscriptions;
+      if (version < SUBSCRIPTIONS_DATA_VERSION) upgradedFrom = version;
     } catch (error) {
       // Newer data than this build understands: refuse rather than risk overwriting it.
       if (error instanceof UnsupportedDataVersionError) throw error;
       await backUp(raw);
-      return { subscriptions: [], issues: [{ kind: 'corrupted' }] };
+      return loaded({ subscriptions: [], payments: [], issues: [{ kind: 'corrupted' }] });
     }
 
-    const seen = new Set<string>();
-    const subscriptions: Subscription[] = [];
-    for (const record of records) {
-      const parsed = parseSubscription(record);
-      if (parsed && !seen.has(parsed.id)) {
-        seen.add(parsed.id);
-        subscriptions.push(parsed);
-      }
-    }
+    const subscriptions = uniqueById(envelope.subscriptions.map(parseSubscription));
+    const validPayments = withoutDuplicatePaid(uniqueById(envelope.payments.map(parsePayment)));
+    const invalid =
+      envelope.subscriptions.length +
+      envelope.payments.length -
+      subscriptions.length -
+      validPayments.length;
+    // Only payments of loaded subscriptions are shown. Unmatched ones — left by deletions made
+    // before deleting removed payments, or belonging to a subscription record that failed
+    // validation — are hidden but never deleted here: a load can't tell those cases apart, so
+    // payments leave storage only through an explicit delete (`remove`, `removePayment`).
+    const ids = new Set(subscriptions.map((s) => s.id));
+    const payments = validPayments.filter((p) => ids.has(p.subscriptionId));
+    const stored = { subscriptions, payments: validPayments };
 
-    const invalid = records.length - subscriptions.length;
+    if (upgradedFrom !== null) {
+      // Keep the pre-upgrade data, then persist the upgrade once, so it isn't recomputed (with a
+      // different "today") on every launch.
+      await storage.setItem(migrationBackupKey(upgradedFrom), raw);
+      await write(stored);
+    }
     if (invalid > 0) {
       await backUp(raw);
-      return { subscriptions, issues: [{ kind: 'invalid-records', count: invalid }] };
+      const issues: LoadIssue[] = [{ kind: 'invalid-records', count: invalid }];
+      return loaded({ subscriptions, payments, issues }, stored);
     }
-    return { subscriptions, issues: [] };
+    return loaded({ subscriptions, payments, issues: [] }, stored);
   }
 
-  async function write(subscriptions: Subscription[]): Promise<void> {
-    const envelope: PersistedSubscriptions = { version: SUBSCRIPTIONS_DATA_VERSION, subscriptions };
-    await storage.setItem(SUBSCRIPTIONS_STORAGE_KEY, JSON.stringify(envelope));
+  /**
+   * Read for a mutation, keeping everything that must survive the write. (After a corrupted load
+   * this is empty: the raw data was backed up and reported, and the next write replaces it.)
+   */
+  async function readForWrite(): Promise<Collections> {
+    return (await read()).stored;
+  }
+
+  function uniqueId({ subscriptions, payments }: Collections): string {
+    // Hidden payments' subscription ids are reserved too, so a new subscription never inherits them.
+    const ids = new Set([
+      ...[...subscriptions, ...payments].map((record) => record.id),
+      ...payments.map((payment) => payment.subscriptionId),
+    ]);
+    let id = generateId();
+    while (ids.has(id)) id = generateId();
+    return id;
+  }
+
+  function newSubscription(input: SubscriptionInput, data: Collections): Subscription {
+    const timestamp = now().toISOString();
+    const subscription = validateSubscription({
+      ...input,
+      id: uniqueId(data),
+      // Placeholder until the input is known to be valid; replaced below.
+      paymentsTrackedFrom: input.anchorDate,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    const { anchorDate, billingCycle } = subscription;
+    return {
+      ...subscription,
+      paymentsTrackedFrom: initialOccurrence(anchorDate, billingCycle, today()),
+    };
+  }
+
+  function newPayment(subscription: Subscription, draft: PaymentDraft, data: Collections): Payment {
+    const timestamp = now().toISOString();
+    const payment = validatePayment({
+      ...draft,
+      id: uniqueId(data),
+      subscriptionId: subscription.id,
+      subscriptionName: subscription.name,
+      category: subscription.category,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    const rejection = checkPayment(subscription, data.payments, payment, today());
+    if (rejection) throw new PaymentRejectedError(rejection);
+    return payment;
   }
 
   return {
-    load: () => exclusive(read),
+    load: () => exclusive(async () => (await read()).result),
 
-    getById: (id) => exclusive(async () => (await read()).subscriptions.find((s) => s.id === id)),
+    getById: (id) =>
+      exclusive(async () => (await read()).result.subscriptions.find((s) => s.id === id)),
 
     create: (input) =>
       exclusive(async () => {
-        const { subscriptions } = await read();
-        const ids = new Set(subscriptions.map((s) => s.id));
-        let id = generateId();
-        while (ids.has(id)) id = generateId();
-        const timestamp = now().toISOString();
-        const created = validate({ ...input, id, createdAt: timestamp, updatedAt: timestamp });
-        await write([...subscriptions, created]);
-        return created;
+        const data = await readForWrite();
+        const subscription = newSubscription(input, data);
+        await write({ ...data, subscriptions: [...data.subscriptions, subscription] });
+        return subscription;
+      }),
+
+    createWithPayment: (input, initialPayment) =>
+      exclusive(async () => {
+        const data = await readForWrite();
+        const subscription = newSubscription(input, data);
+        const withSubscription = { ...data, subscriptions: [...data.subscriptions, subscription] };
+        // The initial payment always covers the occurrence tracking starts from.
+        const draft = { ...initialPayment, dueDate: subscription.paymentsTrackedFrom };
+        const payment = newPayment(subscription, draft, withSubscription);
+        await write({ ...withSubscription, payments: [...data.payments, payment] });
+        return { subscription, payment };
       }),
 
     update: (id, changes) =>
       exclusive(async () => {
-        const { subscriptions } = await read();
-        const existing = subscriptions.find((s) => s.id === id);
+        const data = await readForWrite();
+        const existing = data.subscriptions.find((s) => s.id === id);
         if (!existing) throw new SubscriptionNotFoundError(id);
-        const updated = validate({
+        const updated = validateSubscription({
           ...existing,
           ...changes,
           id,
+          paymentsTrackedFrom: existing.paymentsTrackedFrom,
           createdAt: existing.createdAt,
           updatedAt: now().toISOString(),
         });
-        await write(subscriptions.map((s) => (s.id === id ? updated : s)));
+        // Payments keep their own amount/name/category snapshots: editing never rewrites history.
+        await write({
+          ...data,
+          subscriptions: data.subscriptions.map((s) => (s.id === id ? updated : s)),
+        });
         return updated;
       }),
 
     remove: (id) =>
       exclusive(async () => {
-        const { subscriptions } = await read();
-        if (!subscriptions.some((s) => s.id === id)) throw new SubscriptionNotFoundError(id);
-        await write(subscriptions.filter((s) => s.id !== id));
+        const data = await readForWrite();
+        if (!data.subscriptions.some((s) => s.id === id)) throw new SubscriptionNotFoundError(id);
+        // One envelope write: the subscription and its payments go together or not at all.
+        await write({
+          subscriptions: data.subscriptions.filter((s) => s.id !== id),
+          payments: data.payments.filter((p) => p.subscriptionId !== id),
+        });
+      }),
+
+    recordPayment: (subscriptionId, draft) =>
+      exclusive(async () => {
+        const data = await readForWrite();
+        const subscription = data.subscriptions.find((s) => s.id === subscriptionId);
+        if (!subscription) throw new SubscriptionNotFoundError(subscriptionId);
+        const payment = newPayment(subscription, draft, data);
+        await write({ ...data, payments: [...data.payments, payment] });
+        return payment;
+      }),
+
+    removePayment: (id) =>
+      exclusive(async () => {
+        const data = await readForWrite();
+        if (!data.payments.some((p) => p.id === id)) throw new PaymentNotFoundError(id);
+        await write({ ...data, payments: data.payments.filter((p) => p.id !== id) });
       }),
   };
+}
+
+function uniqueById<T extends { id: string }>(records: readonly (T | null)[]): T[] {
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const record of records) {
+    if (record && !seen.has(record.id)) {
+      seen.add(record.id);
+      unique.push(record);
+    }
+  }
+  return unique;
+}
+
+/** Stored data can only break the one-success-per-occurrence rule if it was tampered with. */
+function withoutDuplicatePaid(payments: readonly Payment[]): Payment[] {
+  const settled = new Set<string>();
+  return payments.filter((payment) => {
+    if (!isPaid(payment)) return true;
+    const key = `${payment.subscriptionId}|${payment.dueDate}`;
+    if (settled.has(key)) return false;
+    settled.add(key);
+    return true;
+  });
 }

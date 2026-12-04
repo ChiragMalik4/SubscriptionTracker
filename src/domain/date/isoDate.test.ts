@@ -10,6 +10,7 @@ import {
   isLeapYear,
   monthBounds,
   monthSpan,
+  periodsToDate,
   monthsBetween,
   toIsoDate,
   toLocalDate,
@@ -174,5 +175,29 @@ describe('formatIsoMonth', () => {
     expect(formatIsoMonth('2026-01-01', 'en-IN')).toBe('Jan');
     expect(formatIsoMonth('2026-12-31', 'en-IN')).toBe('Dec');
     expect(formatIsoMonth('2026-03-15', 'en-IN', 'narrow')).toBe('M');
+  });
+});
+
+describe('periodsToDate', () => {
+  it('runs from the 1st of the first month to today, against the same span one period earlier', () => {
+    expect(periodsToDate('2026-03-05', 1)).toEqual({
+      current: { start: '2026-03-01', end: '2026-03-05' },
+      previous: { start: '2026-02-01', end: '2026-02-05' },
+    });
+    expect(periodsToDate('2026-03-05', 3)).toEqual({
+      current: { start: '2026-01-01', end: '2026-03-05' },
+      previous: { start: '2025-10-01', end: '2025-12-05' },
+    });
+  });
+
+  it('clamps the comparison end to shorter months', () => {
+    expect(periodsToDate('2026-03-31', 1).previous).toEqual({
+      start: '2026-02-01',
+      end: '2026-02-28',
+    });
+    expect(periodsToDate('2024-02-29', 12).previous).toEqual({
+      start: '2022-03-01',
+      end: '2023-02-28',
+    });
   });
 });

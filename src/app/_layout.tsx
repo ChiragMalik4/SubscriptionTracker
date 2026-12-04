@@ -45,6 +45,10 @@ function RootNavigator() {
             name="subscription/[id]/edit"
             options={{ headerShown: true, title: 'Edit subscription' }}
           />
+          <Stack.Screen
+            name="subscription/[id]/payment"
+            options={{ headerShown: true, title: 'Record payment' }}
+          />
         </Stack>
       </NavigationBackdrop>
       <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />

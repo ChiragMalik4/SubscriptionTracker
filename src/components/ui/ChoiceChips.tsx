@@ -10,7 +10,8 @@ export type Choice<T extends string> = { value: T; label: string };
 type ChoiceChipsProps<T extends string> = {
   label: string;
   options: readonly Choice<T>[];
-  value: T;
+  /** `null` = nothing chosen yet (for questions that must be answered explicitly). */
+  value: T | null;
   onChange: (value: T) => void;
   error?: string | undefined;
 };

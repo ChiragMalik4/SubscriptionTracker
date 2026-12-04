@@ -17,6 +17,7 @@ function sub(overrides: Partial<Subscription> & Pick<Subscription, 'id'>): Subsc
     anchorDate: '2026-01-10',
     category: 'other',
     status: 'active',
+    paymentsTrackedFrom: '2026-01-10',
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
     ...overrides,

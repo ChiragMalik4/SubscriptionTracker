@@ -8,6 +8,10 @@ import { buildInsights, type InsightsRange } from '../insights';
 /** Insights for the selected range, recomputed only when inputs change. */
 export function useInsights(range: InsightsRange) {
   const subscriptions = useSubscriptionStore((s) => s.subscriptions);
+  const payments = useSubscriptionStore((s) => s.payments);
   const today = useToday();
-  return useMemo(() => buildInsights(subscriptions, range, today), [subscriptions, range, today]);
+  return useMemo(
+    () => buildInsights(subscriptions, payments, range, today),
+    [subscriptions, payments, range, today],
+  );
 }

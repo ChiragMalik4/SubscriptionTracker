@@ -31,28 +31,43 @@ export type SubscriptionFormValues = {
 export type SubscriptionFormField = keyof SubscriptionFormValues;
 export type SubscriptionFormErrors = Partial<Record<SubscriptionFormField, string>>;
 
+/** Rupees as typed → paise; must be a valid amount above ₹0. Shared by the payment forms. */
+export const moneyAmountSchema = z
+  .string()
+  .trim()
+  .min(1, 'Enter an amount')
+  .transform((text, ctx) => {
+    const paise = parseMoneyInput(text);
+    if (paise === null) {
+      ctx.addIssue({ code: 'custom', message: 'Enter a valid amount, e.g. 649 or 649.50' });
+      return z.NEVER;
+    }
+    if (paise === 0) {
+      ctx.addIssue({ code: 'custom', message: 'Amount must be more than ₹0' });
+      return z.NEVER;
+    }
+    return paise;
+  });
+
+/** The first message per top-level field. */
+export function collectFieldErrors<F extends string>(
+  error: z.ZodError,
+): Partial<Record<F, string>> {
+  const errors: Partial<Record<F, string>> = {};
+  for (const issue of error.issues) {
+    const field = issue.path[0] as F | undefined;
+    if (field !== undefined && errors[field] === undefined) errors[field] = issue.message;
+  }
+  return errors;
+}
+
 export const subscriptionFormSchema = z.object({
   name: z
     .string()
     .trim()
     .min(1, 'Enter a name')
     .max(SUBSCRIPTION_NAME_MAX_LENGTH, `Use ${SUBSCRIPTION_NAME_MAX_LENGTH} characters or fewer`),
-  amount: z
-    .string()
-    .trim()
-    .min(1, 'Enter an amount')
-    .transform((text, ctx) => {
-      const paise = parseMoneyInput(text);
-      if (paise === null) {
-        ctx.addIssue({ code: 'custom', message: 'Enter a valid amount, e.g. 649 or 649.50' });
-        return z.NEVER;
-      }
-      if (paise === 0) {
-        ctx.addIssue({ code: 'custom', message: 'Amount must be more than ₹0' });
-        return z.NEVER;
-      }
-      return paise;
-    }),
+  amount: moneyAmountSchema,
   billingCycle: z.enum(BILLING_CYCLES, { error: 'Choose a billing cycle' }),
   anchorDate: z.string().refine(isIsoDate, 'Choose a valid date'),
   category: z.enum(SUBSCRIPTION_CATEGORIES, { error: 'Choose a category' }),
@@ -75,12 +90,7 @@ export function validateSubscriptionForm(values: SubscriptionFormValues): Subscr
   if (result.success) {
     return { success: true, input: result.data };
   }
-  const errors: SubscriptionFormErrors = {};
-  for (const issue of result.error.issues) {
-    const field = issue.path[0] as SubscriptionFormField | undefined;
-    if (field && errors[field] === undefined) errors[field] = issue.message;
-  }
-  return { success: false, errors };
+  return { success: false, errors: collectFieldErrors<SubscriptionFormField>(result.error) };
 }
 
 export function createEmptyFormValues(today: IsoDate): SubscriptionFormValues {

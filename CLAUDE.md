@@ -61,7 +61,7 @@ src/
 ├── app/                    # Expo Router
 │   ├── _layout.tsx         # Fonts + ThemeProvider + root Stack (themed native headers) + store hydration
 │   ├── (tabs)/             # js-tabs: index (Home), subscriptions, insights, settings
-│   └── subscription/       # new, [id]/index (details), [id]/edit — stack screens with native header
+│   └── subscription/       # new, [id]/index (details), [id]/edit, [id]/payment — stack screens (native header)
 ├── components/
 │   ├── ui/                 # Text, Button, Card, Chip, ChoiceChips, TextField, DateField, ListItem,
 │   │                       # EmptyState, LoadingState, ... (barrel: index.ts)
@@ -72,15 +72,17 @@ src/
 ├── data/
 │   ├── storage/            # KeyValueStorage interface, AsyncStorage + in-memory adapters
 │   ├── persistence/        # migrate(): versioned-data migration runner
-│   └── subscriptions/      # Zod schema, migrations, repository (CRUD, recovery, write queue)
+│   ├── payments/           # Payment record Zod schema
+│   └── subscriptions/      # Zod schema, migrations, repository (subscriptions + payments, recovery, write queue)
 ├── domain/
 │   ├── money/              # Minor-unit money type + formatting
 │   ├── date/               # IsoDate (YYYY-MM-DD) arithmetic: addDays/addMonths (month-end clamping), ...
 │   ├── billing/            # Billing cycles, billing dates from an anchor, cost normalisation
-│   └── subscription/       # Subscription types, statuses, categories, spending calculations
+│   ├── subscription/       # Subscription types, statuses, categories, schedule-based spending maths
+│   └── payment/            # Payment types, schedule (next due, expected, duplicate rules), paid spending
 ├── features/
-│   ├── subscriptions/      # screens/ (list, add, details, edit), components/ (form, row), hooks/,
-│   │                       # form/ (form Zod schema + validation), subscriptionList.ts, labels.ts
+│   ├── subscriptions/      # screens/ (list, add, details, edit, record payment), components/ (form, row),
+│   │                       # hooks/, form/ (subscription + payment form schemas), subscriptionList.ts, labels.ts
 │   ├── home/               # screens/, components/ (StatCard), hooks/useDashboard, dashboard.ts (view model)
 │   ├── insights/           # screens/, hooks/useInsights, insights.ts (ranges + view model)
 │   └── settings/           # screens/
@@ -135,14 +137,40 @@ Planned additions: `components/form/`.
 - **Billing**: cycles are `weekly | monthly | quarterly | yearly`. The n-th billing date is always computed from the
   `anchorDate` (`billingDateAt`), never by stepping from the previous date, so month-end anchors don't drift
   (Jan 31 → Feb 28 → Mar 31) and a Feb 29 yearly anchor bills Feb 28 in common years. A charge due today is "next".
-- **Next payment date**: derived via `nextBillingDate(anchor, cycle, today)`, never stored.
+- **Payments** (`domain/payment`): recorded manually — no automatic detection or integrations. A `Payment` references
+  `subscriptionId` and a `dueDate` (a billing occurrence on the schedule) and snapshots `amount`, `subscriptionName`
+  and `category`, so editing or cancelling a subscription never rewrites history. **Deleting** a subscription
+  permanently deletes all its payments (paid and failed) in the same envelope write (`remove`), so Insights stop
+  counting them; to keep history, cancel instead. **Cancelling** (details screen, active subscriptions only, after confirmation) is
+  `updateSubscription(id, { status: 'cancelled' })`: payments are untouched and keep counting as history. Payments without a loaded subscription (left by deletions before
+  this rule, or belonging to a subscription record that failed validation) are hidden on load but **never deleted
+  automatically** — a load can't tell the two apart; payments leave storage only via `remove` / `removePayment`.
+  New ids never reuse a hidden payment's `subscriptionId`. Outcome is a union: `paid` carries `paidOn` (money moved); `failed` carries `attemptedOn` only and
+  never counts as spending. Rules (`checkPayment`, enforced by the repository inside its write queue, so concurrent
+  writes can't race): `dueDate` must be on the schedule, the date can't be after today, and an occurrence has at most
+  one `paid` payment (failed attempts may repeat). Mistakes are corrected by deleting and re-recording.
+- **Next due date** (`nextDueDate`, derived, never stored): the first occurrence after the latest **paid** occurrence,
+  never before `paymentsTrackedFrom`; missed occurrences are forgiven once a later one is paid. Overdue = before today.
+  `expectedPayments` lists exactly that one occurrence per active subscription — never a backlog. Recording payments
+  offers `payableOccurrences` (next due → current-or-next occurrence, capped at 6).
+- **`paymentsTrackedFrom`** (system field, not in `SubscriptionInput`): new subscriptions start at the current
+  billing period's occurrence (`initialOccurrence`: latest occurrence ≤ today, or the anchor if it is in the future).
+  The add form asks "Initial payment: Paid / Not paid yet" (no default — nothing is assumed); "Paid" saves the
+  subscription and a payment for that occurrence atomically (`createWithPayment`). Edits keep the value.
 - **Cost normalisation**: weekly = 52 periods/year. Totals sum exact yearly costs (integers) and round once
   (`recurringSpend`); `normalizeCost` rounds a single subscription to whole paise.
-- **Spending**: only `active` subscriptions count (recurring spend, category breakdown, charges in a range,
-  upcoming renewals). Statuses: `active | cancelled`. Categories: fixed list in `domain/subscription/subscription.ts`.
-- **Persisted data**: one JSON envelope per collection `{ version, subscriptions }` under `subtrack/subscriptions`.
-  Every record is validated with Zod on load and before every write. Format changes bump
-  `SUBSCRIPTIONS_DATA_VERSION` and add a step in `subscriptionMigrations` (keyed by the version it upgrades from).
+- **Spending**: normalised spend and schedule-based maths (`recurringSpend`, `chargesInRange`, ...) count only `active`
+  subscriptions. Statuses: `active | cancelled`. Categories: fixed list in `domain/subscription/subscription.ts`.
+- **Persisted data**: one JSON envelope `{ version: 2, subscriptions, payments }` under `subtrack/subscriptions`, so a
+  subscription and its initial payment are written atomically. Every record is validated with Zod on load and before
+  every write. Format changes bump
+  `SUBSCRIPTIONS_DATA_VERSION` and add a step in `createSubscriptionMigrations({ today })` (keyed by the version it
+  upgrades from). When a load upgrades data, the repository copies the raw old data to
+  `subtrack/subscriptions/backup-v<from>` and then persists the upgraded envelope once (so date-dependent steps
+  aren't recomputed each launch). **v1 → v2**: adds `payments: []` and sets each subscription's
+  `paymentsTrackedFrom` to its next upcoming billing date (today counts) — no history is invented or backfilled, and
+  nothing is overdue right after upgrading. A tampered envelope with two `paid` payments for one occurrence keeps the
+  first and reports the rest as invalid records.
 - **Corrupt data is never silently destroyed**: an unreadable blob or invalid records are copied to
   `subtrack/subscriptions/backup` and reported as `loadIssues`; valid records are kept. Data from a newer app
   version (`UnsupportedDataVersionError`) is neither read nor overwritten.
@@ -157,21 +185,22 @@ Planned additions: `components/form/`.
   `monthLabel`, `relativeDays`); `features/subscriptions/labels.ts` keeps subscription labels and choice lists.
 - **Today**: `useToday()` (`@/lib/hooks`) rolls over at local midnight and re-reads on app foreground. Screen
   tests mock it (`jest.mock('@/lib/hooks/useToday', ...)`) for deterministic dates.
-- **Two spending measures — never mix them**: _normalised_ spend (`recurringSpend`: "Your monthly spend", a
-  smoothed average across cycles) and _actual charges_ on billing dates (`chargesInRange`, `monthlyCharges`,
-  `chargesByCategory`: bars, month-over-month badge, Insights totals and categories). Percent changes come from
-  `percentChange` (null when the previous value is 0 → no badge); category shares are never computed on a zero
-  total.
-- **Date ranges** are whole calendar months ending with and **including the current month** (1st to last day,
-  so charges still due later this month count): `monthSpan(today, n)`. Insights ranges: This month (1),
-  3 months (3), 12 months (12). Comparisons use the same number of whole months immediately before
-  (`rangePeriods`). Home compares this calendar month with the previous one.
-- **Historical data is reconstructed, not recorded**: past charges are recomputed from today's records. There is
-  no `cancelledAt` or price history, so a cancelled subscription vanishes from past months, an edited amount or
-  anchor rewrites past months, and nothing before a subscription's anchor date is counted. A real history needs
-  a `cancelledAt` / price-change record (data-version migration) — out of scope until then.
+- **Three measures — never mix them**: _normalised_ spend (`recurringSpend`: "Your monthly spend", a smoothed average
+  across cycles); _history_ = successful payments by `paidOn` with snapshot amount/category (`paidInRange`,
+  `monthlyPaid`, `paidByCategory`: bars, month-over-month badge, Insights totals and categories); and _expected_ =
+  next unpaid occurrences at the current price (Home upcoming list, Insights "still expected by …"). Schedule-based
+  `chargesInRange` / `monthlyCharges` / `chargesByCategory` / `upcomingRenewals` are forecast maths, not history.
+  Percent changes come from `percentChange` (null when the previous value is 0 → no badge); category shares are
+  never computed on a zero total.
+- **Date ranges** are **period-to-date** (`periodsToDate(today, n)`): from the 1st of the first of n calendar months
+  (ending with the current month) to today, compared with the same span n months earlier, its end clamped to
+  shorter months (31 Mar → 28 Feb). Insights ranges: This month (1), 3 months (3), 12 months (12); Home uses 1.
+- **History limits**: history exists only from when payments are recorded — upgraded data starts empty and nothing
+  is backfilled, so totals before the user starts recording are ₹0. Subscription status changes (cancellation
+  dates) and price changes aren't recorded themselves; payments carry the amounts that matter for spending.
 - **Hydration**: `useHydrateSubscriptions()` in the root layout loads saved subscriptions once at startup.
-- **Store**: mutations are pessimistic (persist, then update state) and reject with the error also kept in
+- **Store**: holds `subscriptions` and `payments` (`addSubscription(input, initialPayment?)`, `recordPayment`,
+  `removePayment`). Mutations are pessimistic (persist, then update state) and reject with the error also kept in
   `error`. Tests create isolated stores with `createSubscriptionStore(repository)` + in-memory storage.
 
 ## Conventions
@@ -188,7 +217,7 @@ Planned additions: `components/form/`.
 ## Testing
 
 - Unit-test all domain logic (pure functions, test-first where practical).
-- Repositories/stores: Jest with `createMemoryKeyValueStorage()`; the AsyncStorage adapter is tested against the
+- Repositories/stores: Jest with `createMemoryKeyValueStorage()` (fixtures: `subscriptionFixtures`, `paymentFixtures`); the AsyncStorage adapter is tested against the
   package's official mock. Shared builders live in `src/test/`.
 - Component tests: `@testing-library/react-native` v14 (`render`/`fireEvent` are **async** — always `await`).
   Render through `renderWithProviders` (`src/test/render.tsx`). Mock `expo-router` (`useRouter`, `Stack.Screen`),

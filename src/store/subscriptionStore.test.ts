@@ -4,6 +4,7 @@ import {
   SUBSCRIPTIONS_STORAGE_KEY,
   type SubscriptionRepository,
 } from '@/data/subscriptions/subscriptionRepository';
+import { buildFailedPayment, buildPaidPayment, buildPaymentDraft } from '@/test/paymentFixtures';
 import { buildSubscription, buildSubscriptionInput } from '@/test/subscriptionFixtures';
 
 import { createSubscriptionStore } from './subscriptionStore';
@@ -21,8 +22,8 @@ function setup(initial: Record<string, string> = {}) {
   return { store, repository, storage };
 }
 
-const stored = (subscriptions: unknown[]) => ({
-  [SUBSCRIPTIONS_STORAGE_KEY]: JSON.stringify({ version: 1, subscriptions }),
+const stored = (subscriptions: unknown[], payments: unknown[] = []) => ({
+  [SUBSCRIPTIONS_STORAGE_KEY]: JSON.stringify({ version: 2, subscriptions, payments }),
 });
 
 describe('subscription store — hydration', () => {
@@ -138,5 +139,103 @@ describe('subscription store — mutations go through the repository', () => {
       .catch(() => undefined);
     store.getState().clearError();
     expect(store.getState().error).toBeNull();
+  });
+});
+
+describe('subscription store — payments', () => {
+  it('loads persisted payments', async () => {
+    const payment = buildPaidPayment();
+    const { store } = setup(stored([buildSubscription()], [payment]));
+    await store.getState().hydrate();
+    expect(store.getState().payments).toEqual([payment]);
+  });
+
+  it('adds a subscription with its initial payment', async () => {
+    const { store, repository } = setup();
+    await store.getState().hydrate();
+    const created = await store.getState().addSubscription(buildSubscriptionInput(), {
+      status: 'paid',
+      paidOn: '2026-03-07',
+      amount: 64900,
+    });
+
+    expect(store.getState().subscriptions).toEqual([created]);
+    expect(store.getState().payments).toEqual([
+      expect.objectContaining({
+        subscriptionId: created.id,
+        dueDate: '2026-03-07',
+        status: 'paid',
+      }),
+    ]);
+    expect((await repository.load()).payments).toEqual(store.getState().payments);
+  });
+
+  it('adds a subscription without a payment when it is not paid yet', async () => {
+    const { store } = setup();
+    await store.getState().hydrate();
+    await store.getState().addSubscription(buildSubscriptionInput(), null);
+    expect(store.getState().subscriptions).toHaveLength(1);
+    expect(store.getState().payments).toEqual([]);
+  });
+
+  it('records and removes payments', async () => {
+    const { store, repository } = setup(stored([buildSubscription()]));
+    await store.getState().hydrate();
+
+    const payment = await store.getState().recordPayment('sub-1', buildPaymentDraft());
+    expect(store.getState().payments).toEqual([payment]);
+
+    await store.getState().removePayment(payment.id);
+    expect(store.getState().payments).toEqual([]);
+    expect((await repository.load()).payments).toEqual([]);
+  });
+
+  it('rejects a duplicate payment, keeping state and recording the error', async () => {
+    const { store } = setup(stored([buildSubscription()]));
+    await store.getState().hydrate();
+    await store.getState().recordPayment('sub-1', buildPaymentDraft());
+
+    await expect(store.getState().recordPayment('sub-1', buildPaymentDraft())).rejects.toThrow(
+      /already recorded/,
+    );
+    expect(store.getState().payments).toHaveLength(1);
+    expect(store.getState().error).toMatch(/already recorded/);
+  });
+
+  it("removes a deleted subscription's paid and failed payments from state and storage", async () => {
+    const other = buildPaidPayment({ id: 'other', subscriptionId: 'sub-2' });
+    const { store, repository } = setup(
+      stored(
+        [buildSubscription(), buildSubscription({ id: 'sub-2' })],
+        [buildPaidPayment({ id: 'paid' }), buildFailedPayment({ id: 'failed' }), other],
+      ),
+    );
+    await store.getState().hydrate();
+
+    await store.getState().removeSubscription('sub-1');
+
+    expect(store.getState().payments).toEqual([other]);
+    expect((await repository.load()).payments).toEqual([other]);
+  });
+
+  it('keeps payments when a subscription is cancelled', async () => {
+    const payment = buildPaidPayment();
+    const { store } = setup(stored([buildSubscription()], [payment]));
+    await store.getState().hydrate();
+    await store.getState().updateSubscription('sub-1', { status: 'cancelled' });
+    expect(store.getState().payments).toEqual([payment]);
+  });
+
+  it('leaves subscription and payments in state when deletion fails to persist', async () => {
+    const payment = buildPaidPayment();
+    const { store, repository } = setup(stored([buildSubscription()], [payment]));
+    await store.getState().hydrate();
+    jest.spyOn(repository, 'remove').mockRejectedValue(new Error('Disk full'));
+
+    await expect(store.getState().removeSubscription('sub-1')).rejects.toThrow('Disk full');
+
+    expect(store.getState().subscriptions.map((s) => s.id)).toEqual(['sub-1']);
+    expect(store.getState().payments).toEqual([payment]);
+    expect(store.getState().error).toBe('Disk full');
   });
 });

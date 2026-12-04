@@ -1,19 +1,19 @@
-import { addMonths, type IsoDate, monthSpan } from '@/domain/date/isoDate';
+import { compareIsoDates, type IsoDate, monthBounds, periodsToDate } from '@/domain/date/isoDate';
 import { type MinorUnits } from '@/domain/money/money';
+import { type Payment } from '@/domain/payment/payment.types';
+import { expectedPayments } from '@/domain/payment/paymentSchedule';
+import { monthlyPaid, paidByCategory, paidInRange } from '@/domain/payment/paymentSpending';
 import {
   type CategorySpend,
-  chargesByCategory,
-  chargesInRange,
   type MonthlyCharges,
-  monthlyCharges,
   percentChange,
 } from '@/domain/subscription/spending';
 import { type Subscription } from '@/domain/subscription/subscription.types';
 
 /**
- * Insights date ranges. Each is a whole number of calendar months ending with (and including) the
- * current month — from its 1st to its last day, so charges still due later this month count.
- * The comparison period is the same number of whole months immediately before it.
+ * Insights date ranges, period-to-date: from the 1st of the first of N calendar months (ending
+ * with the current month) up to today. The comparison period is the same span N months earlier,
+ * its end clamped to shorter months (`periodsToDate`).
  */
 export type InsightsRange = 'month' | 'quarter' | 'year';
 
@@ -29,16 +29,6 @@ export function rangeMonths(range: InsightsRange): number {
   return INSIGHTS_RANGES.find((r) => r.value === range)?.months ?? 1;
 }
 
-/** The selected period and the equivalent period immediately before it. */
-export function rangePeriods(
-  range: InsightsRange,
-  today: IsoDate,
-): { current: Period; previous: Period } {
-  const months = rangeMonths(range);
-  const current = monthSpan(today, months);
-  return { current, previous: monthSpan(addMonths(current.start, -1), months) };
-}
-
 /** Months shown in the main chart: the range itself, with at least half a year of context. */
 const MIN_CHART_MONTHS = 6;
 export const TREND_MONTHS = 12;
@@ -47,28 +37,39 @@ export type Insights = {
   months: number;
   current: Period;
   previous: Period;
-  /** Actual charges in `current` / `previous` (active subscriptions only). */
+  /** Successful payments in `current` / `previous`. Failed attempts never count. */
   total: MinorUnits;
   previousTotal: MinorUnits;
-  /** Whole-percent change from `previousTotal`; null when nothing was charged then. */
+  /** Whole-percent change from `previousTotal`; null when nothing was paid then. */
   change: number | null;
-  /** Monthly charges for the main chart, ending with the current month. */
+  /** Monthly paid totals for the main chart, ending with the current month. */
   chart: MonthlyCharges[];
-  /** Actual charges in `current` by category; empty when nothing was charged. */
+  /** Paid in `current` by (snapshot) category; empty when nothing was paid. */
   categories: CategorySpend[];
-  /** The last 12 months of charges. */
+  /** The last 12 months of payments. */
   trend: MonthlyCharges[];
+  /**
+   * Still expected by the end of this month — each active subscription's next unpaid occurrence
+   * (overdue ones included) at its current price. Kept apart from what has been paid.
+   */
+  expected: { amount: MinorUnits; count: number; overdueCount: number; by: IsoDate };
 };
 
 export function buildInsights(
   subscriptions: readonly Subscription[],
+  payments: readonly Payment[],
   range: InsightsRange,
   today: IsoDate,
 ): Insights {
   const months = rangeMonths(range);
-  const { current, previous } = rangePeriods(range, today);
-  const total = chargesInRange(subscriptions, current.start, current.end);
-  const previousTotal = chargesInRange(subscriptions, previous.start, previous.end);
+  const { current, previous } = periodsToDate(today, months);
+  const total = paidInRange(payments, current.start, current.end);
+  const previousTotal = paidInRange(payments, previous.start, previous.end);
+
+  const monthEnd = monthBounds(today).end;
+  const dueThisMonth = expectedPayments(subscriptions, payments, today).filter(
+    (entry) => compareIsoDates(entry.dueDate, monthEnd) <= 0,
+  );
 
   return {
     months,
@@ -77,8 +78,14 @@ export function buildInsights(
     total,
     previousTotal,
     change: percentChange(total, previousTotal),
-    chart: monthlyCharges(subscriptions, today, Math.max(months, MIN_CHART_MONTHS)),
-    categories: chargesByCategory(subscriptions, current.start, current.end),
-    trend: monthlyCharges(subscriptions, today, TREND_MONTHS),
+    chart: monthlyPaid(payments, today, Math.max(months, MIN_CHART_MONTHS)),
+    categories: paidByCategory(payments, current.start, current.end),
+    trend: monthlyPaid(payments, today, TREND_MONTHS),
+    expected: {
+      amount: dueThisMonth.reduce((sum, entry) => sum + entry.subscription.amount, 0),
+      count: dueThisMonth.length,
+      overdueCount: dueThisMonth.filter((entry) => entry.overdue).length,
+      by: monthEnd,
+    },
   };
 }

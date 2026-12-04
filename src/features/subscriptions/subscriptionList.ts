@@ -1,5 +1,5 @@
-import { nextBillingDate } from '@/domain/billing/billing';
-import { type IsoDate } from '@/domain/date/isoDate';
+import { type Payment } from '@/domain/payment/payment.types';
+import { nextDueDate } from '@/domain/payment/paymentSchedule';
 import { type SubscriptionStatus } from '@/domain/subscription/subscription';
 import { type Subscription } from '@/domain/subscription/subscription.types';
 
@@ -19,17 +19,17 @@ export function countByStatus(
 }
 
 /**
- * List order: active subscriptions by next billing date (soonest first), then cancelled ones by
- * name. Ties break on name so the order is stable. (User-selectable sorting arrives in Phase 5.)
+ * List order: active subscriptions by next due date — the next unpaid occurrence, so overdue ones
+ * come first — then cancelled ones by name. Ties break on name so the order is stable. (User-selectable sorting arrives in Phase 5.)
  */
 export function filterAndSortSubscriptions(
   subscriptions: readonly Subscription[],
   filter: StatusFilter,
-  today: IsoDate,
+  payments: readonly Payment[],
 ): Subscription[] {
   const visible =
     filter === 'all' ? [...subscriptions] : subscriptions.filter((s) => s.status === filter);
-  const nextDate = (s: Subscription) => nextBillingDate(s.anchorDate, s.billingCycle, today);
+  const nextDate = (s: Subscription) => nextDueDate(s, payments) ?? '';
 
   return visible.sort((a, b) => {
     if (a.status !== b.status) return a.status === 'active' ? -1 : 1;

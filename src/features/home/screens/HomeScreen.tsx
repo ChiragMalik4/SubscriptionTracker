@@ -13,7 +13,7 @@ import {
   SectionHeader,
   Text,
 } from '@/components/ui';
-import { money, monthLabel, relativeDays } from '@/lib/format';
+import { displayDate, displayPeriod, money, monthLabel, relativeDays } from '@/lib/format';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
@@ -60,7 +60,7 @@ export function HomeScreen() {
     }
 
     const { thisMonth, lastMonth, change, trend, upcoming } = dashboard;
-    const lastMonthName = monthLabel(lastMonth.month);
+    const comparedSpan = displayPeriod(lastMonth.start, lastMonth.end);
 
     return (
       <>
@@ -75,23 +75,23 @@ export function HomeScreen() {
             {`${money(dashboard.yearlySpend)} a year, averaged across billing cycles`}
           </Text>
 
-          {/* Actual charges by calendar month — a different measure from the average above. */}
+          {/* Recorded successful payments — a different measure from the average above. */}
           <View style={styles.charges}>
             <View style={styles.chargesRow}>
               <Text variant="bodySmall" tone="secondary" style={styles.grow}>
-                {`Charged in ${monthLabel(thisMonth.month)}`}
+                {`Paid in ${monthLabel(thisMonth.start)} so far`}
               </Text>
               <Text variant="h3" tabular>
                 {money(thisMonth.amount)}
               </Text>
               {change !== null ? (
-                <ChangeBadge change={change} comparedWith={`charges in ${lastMonthName}`} />
+                <ChangeBadge change={change} comparedWith="the same days last month" />
               ) : null}
             </View>
             <Text variant="caption" tone="secondary">
               {change !== null
-                ? `Actual charges vs ${money(lastMonth.amount)} in ${lastMonthName}`
-                : `No charges in ${lastMonthName} to compare with`}
+                ? `Successful payments vs ${money(lastMonth.amount)} paid ${comparedSpan}`
+                : `No payments ${comparedSpan} to compare with`}
             </Text>
           </View>
           <View style={styles.chart}>
@@ -124,13 +124,17 @@ export function HomeScreen() {
           />
           <Card padding={upcoming.length > 0 ? 'none' : 'default'}>
             {upcoming.length > 0 ? (
-              upcoming.map(({ subscription, daysUntil }, index) => (
+              upcoming.map(({ subscription, dueDate, daysUntil, overdue }, index) => (
                 <ListItem
                   key={subscription.id}
                   divider={index > 0}
                   leading={<Avatar name={subscription.name} />}
                   title={subscription.name}
-                  caption={`Renews ${relativeDays(daysUntil)}`}
+                  caption={
+                    overdue
+                      ? `Overdue since ${displayDate(dueDate)}`
+                      : `Renews ${relativeDays(daysUntil)}`
+                  }
                   trailing={
                     <Text variant="h3" tabular>
                       {money(subscription.amount)}
@@ -146,7 +150,7 @@ export function HomeScreen() {
               ))
             ) : (
               <Text variant="bodySmall" tone="secondary" style={styles.center}>
-                {`No renewals in the next ${UPCOMING_WINDOW_DAYS} days.`}
+                {`No renewals due in the next ${UPCOMING_WINDOW_DAYS} days.`}
               </Text>
             )}
           </Card>

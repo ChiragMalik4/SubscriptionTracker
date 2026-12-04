@@ -1,6 +1,5 @@
 import { Avatar, ListItem } from '@/components/ui';
-import { nextBillingDate } from '@/domain/billing/billing';
-import { type IsoDate } from '@/domain/date/isoDate';
+import { compareIsoDates, type IsoDate } from '@/domain/date/isoDate';
 import { type Subscription } from '@/domain/subscription/subscription.types';
 import { displayDate } from '@/lib/format';
 
@@ -8,6 +7,8 @@ import { pricePerCycle } from '../labels';
 
 type SubscriptionListItemProps = {
   subscription: Subscription;
+  /** Next unpaid occurrence (`nextDueDate`); null for cancelled subscriptions. */
+  nextDue: IsoDate | null;
   today: IsoDate;
   divider: boolean;
   onPress: () => void;
@@ -15,15 +16,19 @@ type SubscriptionListItemProps = {
 
 export function SubscriptionListItem({
   subscription,
+  nextDue,
   today,
   divider,
   onPress,
 }: SubscriptionListItemProps) {
-  const { name, amount, billingCycle, anchorDate, status } = subscription;
-  const caption =
-    status === 'active'
-      ? `Next: ${displayDate(nextBillingDate(anchorDate, billingCycle, today))}`
-      : 'Cancelled';
+  const { name, amount, billingCycle } = subscription;
+  let caption = 'Cancelled';
+  if (nextDue !== null) {
+    caption =
+      compareIsoDates(nextDue, today) < 0
+        ? `Overdue since ${displayDate(nextDue)}`
+        : `Next: ${displayDate(nextDue)}`;
+  }
 
   return (
     <ListItem

@@ -2,7 +2,9 @@ import { StyleSheet, View } from 'react-native';
 
 import { Button, Card, ChoiceChips, DateField, Icon, Text, TextField } from '@/components/ui';
 import { nextBillingDate } from '@/domain/billing/billing';
-import { isIsoDate, toIsoDate, toLocalDate } from '@/domain/date/isoDate';
+import { compareIsoDates, isIsoDate, toIsoDate, toLocalDate } from '@/domain/date/isoDate';
+import { type InitialPaymentDraft } from '@/domain/payment/payment.types';
+import { initialOccurrence } from '@/domain/payment/paymentSchedule';
 import {
   SUBSCRIPTION_NAME_MAX_LENGTH,
   SUBSCRIPTION_NOTES_MAX_LENGTH,
@@ -12,6 +14,11 @@ import { displayDate } from '@/lib/format';
 import { useToday } from '@/lib/hooks/useToday';
 import { type Theme, useTheme, useThemedStyles } from '@/theme';
 
+import {
+  createInitialPaymentValues,
+  INITIAL_PAYMENT_CHOICES,
+  type InitialPaymentChoice,
+} from '../form/paymentForm.schema';
 import { type SubscriptionFormValues } from '../form/subscriptionForm.schema';
 import { type ScrollIntoViewBindings } from '../hooks/useScrollIntoViewOnFocus';
 import { useSubscriptionForm } from '../hooks/useSubscriptionForm';
@@ -20,9 +27,17 @@ import { BILLING_CYCLE_CHOICES, CATEGORY_CHOICES, STATUS_CHOICES } from '../labe
 type SubscriptionFormProps = {
   initialValues: SubscriptionFormValues;
   submitLabel: string;
-  onSubmit: (input: SubscriptionInput) => Promise<void>;
+  onSubmit: (
+    input: SubscriptionInput,
+    initialPayment?: InitialPaymentDraft | null,
+  ) => Promise<void>;
   /** Show the Active/Cancelled selector (editing only; new subscriptions start active). */
   showStatus?: boolean;
+  /**
+   * Ask whether the first payment was made (adding only). `onSubmit` then receives the payment
+   * draft, or `null` for "not paid yet".
+   */
+  askInitialPayment?: boolean;
   /** Keeps the Notes field visible above the keyboard (see `SubscriptionFormScreen`). */
   notesScroll?: ScrollIntoViewBindings;
 };
@@ -32,13 +47,27 @@ export function SubscriptionForm({
   submitLabel,
   onSubmit,
   showStatus = false,
+  askInitialPayment = false,
   notesScroll,
 }: SubscriptionFormProps) {
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
   const today = useToday();
-  const { values, errors, submitError, submitting, setField, submit } = useSubscriptionForm({
+  const {
+    values,
+    errors,
+    payment,
+    paymentErrors,
+    submitError,
+    submitting,
+    setField,
+    setPaymentField,
+    submit,
+  } = useSubscriptionForm({
     initialValues,
+    initialPayment: askInitialPayment
+      ? { values: createInitialPaymentValues(today), today }
+      : undefined,
     onSubmit,
   });
 
@@ -46,6 +75,23 @@ export function SubscriptionForm({
   const nextDate = anchorIsValid
     ? nextBillingDate(values.anchorDate, values.billingCycle, today)
     : null;
+  // The occurrence an initial payment covers: the current billing period's.
+  const firstOccurrence = anchorIsValid
+    ? initialOccurrence(values.anchorDate, values.billingCycle, today)
+    : null;
+  const paidOnIsValid = payment !== null && isIsoDate(payment.paidOn);
+
+  function choosePayment(choice: InitialPaymentChoice) {
+    setPaymentField('choice', choice);
+    if (choice !== 'paid' || payment === null) return;
+    if (payment.amount === '') setPaymentField('amount', values.amount);
+    if (firstOccurrence) {
+      setPaymentField(
+        'paidOn',
+        compareIsoDates(firstOccurrence, today) <= 0 ? firstOccurrence : today,
+      );
+    }
+  }
 
   return (
     <View style={styles.form} onLayout={notesScroll?.onContainerLayout}>
@@ -87,6 +133,43 @@ export function SubscriptionForm({
         error={errors.anchorDate}
         hint={nextDate ? `Next billing: ${displayDate(nextDate)}` : undefined}
       />
+
+      {payment !== null ? (
+        <View style={styles.section}>
+          <ChoiceChips
+            label="Initial payment"
+            options={INITIAL_PAYMENT_CHOICES}
+            value={payment.choice}
+            onChange={choosePayment}
+            error={paymentErrors.choice}
+          />
+          {firstOccurrence ? (
+            <Text variant="caption" tone="secondary">
+              {`For the ${displayDate(firstOccurrence)} billing date`}
+            </Text>
+          ) : null}
+          {payment.choice === 'paid' ? (
+            <>
+              <DateField
+                label="Paid on"
+                value={paidOnIsValid ? toLocalDate(payment.paidOn) : new Date()}
+                displayValue={paidOnIsValid ? displayDate(payment.paidOn) : 'Choose a date'}
+                onChange={(date) => setPaymentField('paidOn', toIsoDate(date))}
+                error={paymentErrors.paidOn}
+              />
+              <TextField
+                label="Amount paid"
+                prefix="₹"
+                placeholder="0.00"
+                value={payment.amount}
+                onChangeText={(text) => setPaymentField('amount', text)}
+                error={paymentErrors.amount}
+                keyboardType="decimal-pad"
+              />
+            </>
+          ) : null}
+        </View>
+      ) : null}
 
       <ChoiceChips
         label="Category"
@@ -138,6 +221,9 @@ const createStyles = (theme: Theme) =>
   StyleSheet.create({
     form: {
       gap: theme.spacing.xl,
+    },
+    section: {
+      gap: theme.spacing.md,
     },
     submitError: {
       flexDirection: 'row',
