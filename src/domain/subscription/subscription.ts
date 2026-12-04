@@ -27,3 +27,6 @@ export const CATEGORY_LABELS: Record<SubscriptionCategory, string> = {
   utilities: 'Utilities',
   other: 'Other',
 };
+
+export const SUBSCRIPTION_NAME_MAX_LENGTH = 80;
+export const SUBSCRIPTION_NOTES_MAX_LENGTH = 500;

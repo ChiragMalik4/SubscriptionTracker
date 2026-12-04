@@ -8,7 +8,8 @@ import { Text } from './Text';
 type ButtonProps = {
   label: string;
   onPress: () => void;
-  variant?: 'primary' | 'secondary';
+  /** `danger` is a secondary button with danger-coloured content (destructive actions). */
+  variant?: 'primary' | 'secondary' | 'danger';
   icon?: IconName;
   disabled?: boolean;
   loading?: boolean;
@@ -29,7 +30,11 @@ export function Button({
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
   const isPrimary = variant === 'primary';
-  const contentColor = isPrimary ? theme.colors.onPrimary : theme.colors.textPrimary;
+  const contentColor = isPrimary
+    ? theme.colors.onPrimary
+    : variant === 'danger'
+      ? theme.colors.danger
+      : theme.colors.textPrimary;
   const inactive = disabled || loading;
 
   return (

@@ -58,10 +58,12 @@ Built incrementally — folders are created when the first real file needs them,
 ```
 src/
 ├── app/                    # Expo Router
-│   ├── _layout.tsx         # Fonts + ThemeProvider + root Stack
-│   └── (tabs)/             # js-tabs: index (Home), subscriptions, insights, settings
+│   ├── _layout.tsx         # Fonts + ThemeProvider + root Stack (themed native headers) + store hydration
+│   ├── (tabs)/             # js-tabs: index (Home), subscriptions, insights, settings
+│   └── subscription/       # new, [id]/index (details), [id]/edit — stack screens with native header
 ├── components/
-│   ├── ui/                 # Text, Button, IconButton, Card, Chip, TextField, ListItem, ... (barrel: index.ts)
+│   ├── ui/                 # Text, Button, Card, Chip, ChoiceChips, TextField, DateField, ListItem,
+│   │                       # EmptyState, LoadingState, ... (barrel: index.ts)
 │   └── navigation/         # TabBar (custom bottom tab bar)
 ├── config/
 │   └── app.config.ts       # Currency (INR) and locale (en-IN) defaults
@@ -75,9 +77,11 @@ src/
 │   ├── billing/            # Billing cycles, billing dates from an anchor, cost normalisation
 │   └── subscription/       # Subscription types, statuses, categories, spending calculations
 ├── features/
-│   ├── home/ subscriptions/ insights/ settings/   # screens/, components/, sampleData.ts
+│   ├── subscriptions/      # screens/ (list, add, details, edit), components/ (form, row), hooks/,
+│   │                       # form/ (form Zod schema + validation), subscriptionList.ts, labels.ts
+│   └── home/ insights/ settings/                   # screens/, components/ (home/insights: sampleData.ts)
 ├── store/                  # subscriptionStore (factory, testable) + useSubscriptionStore (app instance)
-├── test/                   # Shared test fixtures (test-only)
+├── test/                   # Test-only: fixtures, renderWithProviders
 └── theme/                  # colors, spacing, shape (radius/elevation), typography, fonts, ThemeProvider
 ```
 
@@ -90,7 +94,31 @@ Planned additions: `components/form/`, `lib/`.
   with `createStyles` defined at module scope, and the `Text` variants (`display`, `h1`–`h3`, `body`, `bodySmall`, `caption`).
 - Icons: Ionicons only, through `<Icon>`; outline glyphs, filled for the selected tab.
 - Appearance preference (System/Light/Dark) lives in `ThemeProvider` memory until Settings persistence (Phase 7).
-- `features/*/sampleData.ts` is Phase 1 design-preview data; delete it when the store provides real data.
+- `features/{home,insights}/sampleData.ts` is Phase 1 design-preview data; replace it with store data in Phase 4.
+- Tab screens use `<Screen>` defaults; stack screens (native header) use `edges={['left','right','bottom']}`,
+  forms add `keyboardAvoiding` (behavior `padding` on both platforms: Android is edge-to-edge, so the window
+  never resizes for the keyboard) plus `keyboardVerticalOffset={useHeaderHeight()}` under a native header — see
+  `SubscriptionFormScreen`. Fields low in a form use `useScrollIntoViewOnFocus` to stay visible while typing.
+  (`react-native-keyboard-controller` would be the fuller solution but is not in Expo Go.)
+  Loading/empty/error/not-found states use `LoadingState` / `EmptyState`.
+- `Button` variants: `primary`, `secondary`, `danger` (secondary styling, danger text — destructive actions).
+- Destructive actions confirm with `Alert.alert` (Cancel + destructive button) before calling the store.
+
+### Navigation
+
+- The root layout provides a React Navigation theme built from our tokens (`toNavigationTheme`, via Expo
+  Router's `ThemeProvider`) so default navigator surfaces (header card, screen content, iOS stack container)
+  follow the app theme instead of the light `DefaultTheme`.
+- The root Stack sits inside `NavigationBackdrop`, an opaque view in the theme background. On Android the native
+  stack container is transparent (react-native-screens' `nativeContainerBackgroundColor` is iOS-only) and screen
+  content can be momentarily absent mid-transition, so without it the white Android window shows through in dark
+  mode. Don't remove it.
+- Subscription screens live under `/subscription/...` (singular) so they never collide with the `/subscriptions` tab.
+- Navigate with `useRouter()` (mockable in tests) and typed hrefs, e.g.
+  `router.push({ pathname: '/subscription/[id]', params: { id } })`. Route files read params with
+  `useLocalSearchParams` and pass them as props to the feature screen.
+- Typed routes are generated into `.expo/types/router.d.ts` by `npx expo start` (not by `expo export`).
+  After adding a route, run the dev server once before `npm run typecheck`.
 
 ## Domain decisions
 
@@ -113,6 +141,15 @@ Planned additions: `components/form/`, `lib/`.
 - **Corrupt data is never silently destroyed**: an unreadable blob or invalid records are copied to
   `subtrack/subscriptions/backup` and reported as `loadIssues`; valid records are kept. Data from a newer app
   version (`UnsupportedDataVersionError`) is neither read nor overwritten.
+- **Form input**: amounts are typed in rupees and converted with `parseMoneyInput` (string maths, no floats;
+  accepts `1,499.50` / `₹649`, max 2 decimals) and shown for editing with `formatMoneyInput`. The form requires
+  an amount above ₹0 (persistence allows 0). Form validation lives in
+  `features/subscriptions/form/subscriptionForm.schema.ts`; the persisted-record schema stays in `data/`.
+  Shared limits (`SUBSCRIPTION_NAME_MAX_LENGTH`, `SUBSCRIPTION_NOTES_MAX_LENGTH`) live in the domain.
+- **Notes**: forms always submit `notes` as a string; an empty string clears stored notes.
+- **Display**: dates via `formatIsoDate(date, locale)` ("7 Apr 2026"); native pickers convert with
+  `toLocalDate` / `toIsoDate`. Feature helpers in `features/subscriptions/labels.ts` bind currency/locale.
+- **Hydration**: `useHydrateSubscriptions()` in the root layout loads saved subscriptions once at startup.
 - **Store**: mutations are pessimistic (persist, then update state) and reject with the error also kept in
   `error`. Tests create isolated stores with `createSubscriptionStore(repository)` + in-memory storage.
 
@@ -132,7 +169,11 @@ Planned additions: `components/form/`, `lib/`.
 - Unit-test all domain logic (pure functions, test-first where practical).
 - Repositories/stores: Jest with `createMemoryKeyValueStorage()`; the AsyncStorage adapter is tested against the
   package's official mock. Shared builders live in `src/test/`.
-- Component tests: add `@testing-library/react-native` when the first component worth testing exists.
+- Component tests: `@testing-library/react-native` v14 (`render`/`fireEvent` are **async** — always `await`).
+  Render through `renderWithProviders` (`src/test/render.tsx`). Mock `expo-router` (`useRouter`, `Stack.Screen`),
+  `@react-native-community/datetimepicker`, and AsyncStorage (official mock) per test file. Screens using the app
+  store reset it with `subscriptionStore.setState(...)` in `beforeEach`.
+- Persistence across restarts: `src/store/persistence.test.ts` builds two stores over the same mocked storage.
 - Run on device: Expo Go on Android. Phase 6 (notifications) switches to a development build.
 
 ## Dependency notes
@@ -146,6 +187,11 @@ Planned additions: `components/form/`, `lib/`.
 - `@expo/vector-icons`: Ionicons, the single icon family.
 - `@react-native-async-storage/async-storage` (2.2.0, SDK-pinned, included in Expo Go): device key-value storage.
 - `zod` (v4): persisted-record validation (`z.int()`, `z.iso.datetime()`). Phase 3 forms can reuse it.
+- `@react-native-community/datetimepicker` (9.x, in Expo Go): date selection via `DateField` — Android opens the
+  native dialog (`DateTimePickerAndroid.open`), iOS shows an inline calendar.
+- `expo-asset`: required at runtime by `expo-font`; installed directly because npm nested it under `expo/`, where
+  Jest could not resolve it.
+- `@testing-library/react-native` (dev, v14) with its `test-renderer` peer.
 - `zustand` (v5): state. Stores are built with `createStore` from `zustand/vanilla` and read via `useStore`.
 
 ## Roadmap

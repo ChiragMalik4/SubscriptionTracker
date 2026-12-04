@@ -1,90 +1,141 @@
+import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 
 import {
-  Avatar,
   Card,
   Chip,
+  EmptyState,
   IconButton,
-  ListItem,
+  LoadingState,
   Screen,
   ScreenHeader,
   Text,
 } from '@/components/ui';
-import { APP_CONFIG } from '@/config/app.config';
-import { formatMoney } from '@/domain/money/money';
+import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
-import { subscriptionsSample } from '../sampleData';
-
-type Filter = 'all' | 'active' | 'cancelled';
-
-const FILTERS: readonly { key: Filter; label: string }[] = [
-  { key: 'all', label: 'All' },
-  { key: 'active', label: 'Active' },
-  { key: 'cancelled', label: 'Cancelled' },
-];
+import { SubscriptionListItem } from '../components/SubscriptionListItem';
+import { useToday } from '../hooks/useToday';
+import {
+  countByStatus,
+  filterAndSortSubscriptions,
+  STATUS_FILTERS,
+  type StatusFilter,
+} from '../subscriptionList';
 
 export function SubscriptionsScreen() {
+  const router = useRouter();
   const styles = useThemedStyles(createStyles);
-  const [filter, setFilter] = useState<Filter>('all');
+  const today = useToday();
+  const [filter, setFilter] = useState<StatusFilter>('all');
 
-  const countFor = (key: Filter) =>
-    key === 'all'
-      ? subscriptionsSample.length
-      : subscriptionsSample.filter((s) => s.status === key).length;
-  const visible =
-    filter === 'all' ? subscriptionsSample : subscriptionsSample.filter((s) => s.status === filter);
+  const subscriptions = useSubscriptionStore((s) => s.subscriptions);
+  const status = useSubscriptionStore((s) => s.status);
+  const error = useSubscriptionStore((s) => s.error);
+  const loadIssues = useSubscriptionStore((s) => s.loadIssues);
+  const hydrate = useSubscriptionStore((s) => s.hydrate);
+
+  const addSubscription = () => router.push('/subscription/new');
+  const counts = countByStatus(subscriptions);
+  const visible = filterAndSortSubscriptions(subscriptions, filter, today);
+
+  function renderContent() {
+    if (status === 'idle' || status === 'loading') {
+      return <LoadingState label="Loading subscriptions…" />;
+    }
+    if (status === 'error') {
+      return (
+        <EmptyState
+          tone="danger"
+          icon="cloud-offline-outline"
+          title="Couldn't load your subscriptions"
+          message={error ?? 'Something went wrong while reading saved data.'}
+          action={{ label: 'Try again', onPress: () => void hydrate() }}
+        />
+      );
+    }
+    if (subscriptions.length === 0) {
+      return (
+        <EmptyState
+          icon="calendar-outline"
+          title="No subscriptions yet"
+          message="Add your first subscription to track what you pay and when it renews."
+          action={{ label: 'Add subscription', onPress: addSubscription }}
+        />
+      );
+    }
+    return (
+      <>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chips}
+        >
+          {STATUS_FILTERS.map(({ value, label }) => (
+            <Chip
+              key={value}
+              label={label}
+              count={counts[value]}
+              selected={filter === value}
+              onPress={() => setFilter(value)}
+            />
+          ))}
+        </ScrollView>
+
+        {visible.length > 0 ? (
+          <Card padding="none">
+            {visible.map((subscription, index) => (
+              <SubscriptionListItem
+                key={subscription.id}
+                subscription={subscription}
+                today={today}
+                divider={index > 0}
+                onPress={() =>
+                  router.push({ pathname: '/subscription/[id]', params: { id: subscription.id } })
+                }
+              />
+            ))}
+          </Card>
+        ) : (
+          <Card>
+            <Text variant="bodySmall" tone="secondary" style={styles.center}>
+              {`No ${filter} subscriptions.`}
+            </Text>
+          </Card>
+        )}
+      </>
+    );
+  }
 
   return (
     <Screen>
-      {/* Search and add are wired up in Phases 5 and 3. */}
       <ScreenHeader
         title="Subscriptions"
         actions={
           <>
+            {/* Search arrives in Phase 5. */}
             <IconButton icon="search-outline" accessibilityLabel="Search subscriptions" />
-            <IconButton icon="add" variant="primary" accessibilityLabel="Add subscription" />
+            <IconButton
+              icon="add"
+              variant="primary"
+              accessibilityLabel="Add subscription"
+              onPress={addSubscription}
+            />
           </>
         }
       />
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chips}
-      >
-        {FILTERS.map(({ key, label }) => (
-          <Chip
-            key={key}
-            label={label}
-            count={countFor(key)}
-            selected={filter === key}
-            onPress={() => setFilter(key)}
-          />
-        ))}
-      </ScrollView>
-
-      {visible.length > 0 ? (
-        <Card padding="none">
-          {visible.map((item, index) => (
-            <ListItem
-              key={item.id}
-              divider={index > 0}
-              leading={<Avatar name={item.name} />}
-              title={item.name}
-              subtitle={`${formatMoney(item.amount, APP_CONFIG.currency, APP_CONFIG.locale)} / ${item.period}`}
-              caption={`Next: ${item.nextRenewal}`}
-            />
-          ))}
-        </Card>
-      ) : (
+      {loadIssues.length > 0 ? (
         <Card>
-          <Text variant="bodySmall" tone="secondary" style={styles.empty}>
-            No subscriptions here yet.
+          <Text variant="bodySmall" tone="secondary">
+            Some saved data couldn&apos;t be read. A backup copy was kept, and everything readable
+            is shown below.
           </Text>
         </Card>
-      )}
+      ) : null}
+
+      {renderContent()}
     </Screen>
   );
 }
@@ -94,7 +145,7 @@ const createStyles = (theme: Theme) =>
     chips: {
       gap: theme.spacing.sm,
     },
-    empty: {
+    center: {
       textAlign: 'center',
     },
   });

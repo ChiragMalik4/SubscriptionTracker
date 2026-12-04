@@ -1,29 +1,61 @@
 import { useFonts } from 'expo-font';
-import { Stack } from 'expo-router';
+import { ThemeProvider as NavigationThemeProvider, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { useMemo } from 'react';
 
+import { NavigationBackdrop } from '@/components/navigation/NavigationBackdrop';
+import { toNavigationTheme } from '@/components/navigation/navigationTheme';
+import { useHydrateSubscriptions } from '@/store/useSubscriptionStore';
 import { ThemeProvider, useTheme } from '@/theme';
 import { appFonts } from '@/theme/fonts';
 
 function RootNavigator() {
   const theme = useTheme();
+  const navigationTheme = useMemo(() => toNavigationTheme(theme), [theme]);
+  const h3 = theme.typography.h3;
   return (
-    <>
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: theme.colors.background },
-        }}
-      >
-        <Stack.Screen name="(tabs)" />
-      </Stack>
+    // Navigators read default surface colours (headers, screen content, iOS stack container) from
+    // this theme; NavigationBackdrop covers the Android stack container, which ignores it.
+    <NavigationThemeProvider value={navigationTheme}>
+      <NavigationBackdrop>
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: theme.colors.background },
+            headerStyle: { backgroundColor: theme.colors.background },
+            headerTintColor: theme.colors.textPrimary,
+            headerTitleStyle: {
+              ...(h3.fontFamily ? { fontFamily: h3.fontFamily } : {}),
+              ...(h3.fontWeight ? { fontWeight: h3.fontWeight } : {}),
+              ...(h3.fontSize ? { fontSize: h3.fontSize } : {}),
+            },
+            headerShadowVisible: false,
+          }}
+        >
+          <Stack.Screen name="(tabs)" />
+          <Stack.Screen
+            name="subscription/new"
+            options={{ headerShown: true, title: 'Add subscription' }}
+          />
+          <Stack.Screen
+            name="subscription/[id]/index"
+            options={{ headerShown: true, title: 'Subscription' }}
+          />
+          <Stack.Screen
+            name="subscription/[id]/edit"
+            options={{ headerShown: true, title: 'Edit subscription' }}
+          />
+        </Stack>
+      </NavigationBackdrop>
       <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
-    </>
+    </NavigationThemeProvider>
   );
 }
 
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts(appFonts);
+  // Start reading saved subscriptions while fonts load.
+  useHydrateSubscriptions();
 
   // Hold the first frame until Inter is ready; on failure fall back to the system font.
   if (!fontsLoaded && !fontError) {

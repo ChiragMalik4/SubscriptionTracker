@@ -4,11 +4,13 @@ import {
   compareIsoDates,
   daysBetween,
   daysInMonth,
+  formatIsoDate,
   isIsoDate,
   isLeapYear,
   monthBounds,
   monthsBetween,
   toIsoDate,
+  toLocalDate,
 } from './isoDate';
 
 describe('isLeapYear', () => {
@@ -124,5 +126,22 @@ describe('toIsoDate / monthBounds', () => {
   it('returns the first and last day of the month', () => {
     expect(monthBounds('2024-02-10')).toEqual({ start: '2024-02-01', end: '2024-02-29' });
     expect(monthBounds('2026-04-30')).toEqual({ start: '2026-04-01', end: '2026-04-30' });
+  });
+});
+
+describe('toLocalDate', () => {
+  it('returns local midnight of the date and round-trips with toIsoDate', () => {
+    const date = toLocalDate('2024-02-29');
+    expect([date.getFullYear(), date.getMonth(), date.getDate(), date.getHours()]).toEqual([
+      2024, 1, 29, 0,
+    ]);
+    expect(toIsoDate(date)).toBe('2024-02-29');
+  });
+});
+
+describe('formatIsoDate', () => {
+  it('formats for display without time-zone shifts', () => {
+    expect(formatIsoDate('2026-04-07', 'en-IN')).toBe('7 Apr 2026');
+    expect(formatIsoDate('2026-12-31', 'en-IN')).toBe('31 Dec 2026');
   });
 });

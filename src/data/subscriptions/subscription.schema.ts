@@ -2,11 +2,13 @@ import { z } from 'zod';
 
 import { BILLING_CYCLES } from '@/domain/billing/billing';
 import { isIsoDate } from '@/domain/date/isoDate';
-import { SUBSCRIPTION_CATEGORIES, SUBSCRIPTION_STATUSES } from '@/domain/subscription/subscription';
+import {
+  SUBSCRIPTION_CATEGORIES,
+  SUBSCRIPTION_NAME_MAX_LENGTH,
+  SUBSCRIPTION_NOTES_MAX_LENGTH,
+  SUBSCRIPTION_STATUSES,
+} from '@/domain/subscription/subscription';
 import { type Subscription } from '@/domain/subscription/subscription.types';
-
-export const SUBSCRIPTION_NAME_MAX_LENGTH = 80;
-export const SUBSCRIPTION_NOTES_MAX_LENGTH = 500;
 
 const isoDateSchema = z.string().refine(isIsoDate, { message: 'Expected a YYYY-MM-DD date' });
 

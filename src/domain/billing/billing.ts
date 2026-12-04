@@ -95,3 +95,18 @@ export function normalizeCost(
   const perYear = yearlyCost(amount, cycle);
   return per === 'year' ? perYear : Math.round(perYear / 12);
 }
+
+export const BILLING_CYCLE_LABELS: Record<BillingCycle, string> = {
+  weekly: 'Weekly',
+  monthly: 'Monthly',
+  quarterly: 'Quarterly',
+  yearly: 'Yearly',
+};
+
+/** Noun for "₹649 / month". */
+export const BILLING_CYCLE_UNITS: Record<BillingCycle, string> = {
+  weekly: 'week',
+  monthly: 'month',
+  quarterly: 'quarter',
+  yearly: 'year',
+};

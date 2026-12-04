@@ -110,3 +110,29 @@ export function monthBounds(date: IsoDate): { start: IsoDate; end: IsoDate } {
     end: format({ year, month, day: daysInMonth(year, month) }),
   };
 }
+
+/** A local-midnight `Date` for an ISO date (for native date pickers). Inverse of `toIsoDate`. */
+export function toLocalDate(date: IsoDate): Date {
+  const { year, month, day } = parse(date);
+  const local = new Date(year, month - 1, day);
+  local.setFullYear(year); // years 0–99 would otherwise map to 1900–1999
+  return local;
+}
+
+const displayFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** Human-readable date, e.g. `formatIsoDate('2026-04-07', 'en-IN')` → "7 Apr 2026". */
+export function formatIsoDate(date: IsoDate, locale: string): string {
+  let formatter = displayFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+    displayFormatters.set(locale, formatter);
+  }
+  const { year, month, day } = parse(date);
+  return formatter.format(new Date(Date.UTC(year, month - 1, day)));
+}
