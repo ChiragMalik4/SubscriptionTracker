@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router';
 
 import { useToday } from '@/lib/hooks/useToday';
+import { askForRemindersIfUndetermined } from '@/notifications/reminderPermission';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 
 import { SubscriptionFormScreen } from '../components/SubscriptionFormScreen';
@@ -20,6 +21,8 @@ export function AddSubscriptionScreen() {
         // Saved atomically with the subscription when it was paid; nothing is assumed otherwise.
         await addSubscription(input, initialPayment ?? null);
         router.back();
+        // Ask for notification permission once, after an active subscription is saved.
+        if (input.status === 'active') void askForRemindersIfUndetermined();
       }}
     />
   );

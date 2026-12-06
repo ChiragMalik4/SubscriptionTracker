@@ -24,6 +24,7 @@ npm run test             # jest
 npm run validate         # typecheck + lint + format:check + test — run before every commit
 npx expo install <pkg>   # ALWAYS use for adding dependencies (SDK-compatible versions)
 npx expo-doctor          # diagnose dependency/config issues
+eas build -p android --profile development   # development build (EAS cloud, needs `eas login`)
 ```
 
 Windows: dev dependencies need the separator: `npx expo install <pkg> "--" --dev`.
@@ -32,17 +33,18 @@ Windows: dev dependencies need the separator: `npx expo install <pkg> "--" --dev
 
 Layered; dependencies point **downward only**:
 
-| Layer    | Path                      | Responsibility                                                                              | May import                                    |
-| -------- | ------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Routes   | `src/app/`                | Expo Router screens/layouts. Thin: read params, render a feature screen. No business logic. | everything below                              |
-| Features | `src/features/<feature>/` | Feature UI (`components/`, `screens/`) and view logic (`hooks/`)                            | components, lib, store, domain, config, theme |
-| Lib      | `src/lib/`                | Shared app helpers: formatters bound to currency/locale (`format.ts`), generic hooks        | domain, config (never features/UI/store)      |
-| UI kit   | `src/components/ui/`      | Reusable, domain-agnostic primitives (`components/navigation/` holds the tab bar)           | theme                                         |
-| Theme    | `src/theme/`              | Design tokens (DESIGN_SPEC.md), `ThemeProvider`, `useTheme` / `useThemedStyles`             | nothing app-specific                          |
-| State    | `src/store/`              | Zustand stores; actions call repositories                                                   | data, domain                                  |
-| Domain   | `src/domain/`             | Pure TypeScript types and business rules                                                    | **nothing** framework-related                 |
-| Data     | `src/data/`               | Storage adapters, repositories, persisted-data schemas, migrations                          | domain                                        |
-| Config   | `src/config/`             | App-wide constants/defaults                                                                 | domain (types only)                           |
+| Layer         | Path                      | Responsibility                                                                              | May import                                                   |
+| ------------- | ------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Routes        | `src/app/`                | Expo Router screens/layouts. Thin: read params, render a feature screen. No business logic. | everything below                                             |
+| Features      | `src/features/<feature>/` | Feature UI (`components/`, `screens/`) and view logic (`hooks/`)                            | components, lib, store, notifications, domain, config, theme |
+| Lib           | `src/lib/`                | Shared app helpers: formatters bound to currency/locale (`format.ts`), generic hooks        | domain, config (never features/UI/store)                     |
+| UI kit        | `src/components/ui/`      | Reusable, domain-agnostic primitives (`components/navigation/` holds the tab bar)           | theme                                                        |
+| Theme         | `src/theme/`              | Design tokens (DESIGN_SPEC.md), `ThemeProvider`, `useTheme` / `useThemedStyles`             | nothing app-specific                                         |
+| Notifications | `src/notifications/`      | Local notifications: reminder scheduling + sync, permission, tap handling (hooks)           | store, lib, domain, config (never UI)                        |
+| State         | `src/store/`              | Zustand stores; actions call repositories                                                   | data, domain                                                 |
+| Domain        | `src/domain/`             | Pure TypeScript types and business rules                                                    | **nothing** framework-related                                |
+| Data          | `src/data/`               | Storage adapters, repositories, persisted-data schemas, migrations                          | domain                                                       |
+| Config        | `src/config/`             | App-wide constants/defaults                                                                 | domain (types only)                                          |
 
 Rules (domain/data/store/lib boundaries and storage access are enforced by ESLint `no-restricted-imports`):
 
@@ -50,6 +52,8 @@ Rules (domain/data/store/lib boundaries and storage access are enforced by ESLin
 - UI never touches storage directly: UI → hook → store → repository → storage adapter.
 - Storage (AsyncStorage) sits behind a repository interface so it can be swapped (SQLite, cloud) without touching UI.
   Only `src/data/storage/` may import `@react-native-async-storage/*`.
+- Only `src/notifications/` may import `expo-notifications`; domain, data, lib and store never import the notifications
+  layer.
 - Non-route code never lives in `src/app/`.
 
 ### Current structure
@@ -79,7 +83,8 @@ src/
 │   ├── date/               # IsoDate (YYYY-MM-DD) arithmetic: addDays/addMonths (month-end clamping), ...
 │   ├── billing/            # Billing cycles, billing dates from an anchor, cost normalisation
 │   ├── subscription/       # Subscription types, statuses, categories, schedule-based spending maths
-│   └── payment/            # Payment types, schedule (next due, expected, duplicate rules), paid spending
+│   ├── payment/            # Payment types, schedule (next due, expected, duplicate rules), paid spending
+│   └── reminder/           # Reminder planning: reminderFor / planReminders (timing, skips, cap)
 ├── features/
 │   ├── subscriptions/      # screens/ (list, add, details, edit, record payment), components/ (form, row),
 │   │                       # hooks/, form/ (subscription + payment form schemas), labels.ts,
@@ -87,8 +92,11 @@ src/
 │   ├── home/               # screens/, components/ (StatCard), hooks/useDashboard, dashboard.ts (view model)
 │   ├── insights/           # screens/, hooks/useInsights, insights.ts (ranges + view model)
 │   └── settings/           # screens/
+├── notifications/          # reminderRequests (text, data, signature), reminderScheduler (expo adapter),
+│                           # syncReminders, reminderPermission (store), notificationSetup (channel, handler),
+│                           # useReminderSync, useReminderResponses
 ├── store/                  # subscriptionStore (factory, testable) + useSubscriptionStore (app instance)
-├── test/                   # Test-only: fixtures, renderWithProviders
+├── test/                   # Test-only: fixtures, renderWithProviders, expoNotificationsMock
 └── theme/                  # colors, spacing, shape (radius/elevation), typography, fonts, ThemeProvider
 ```
 
@@ -216,6 +224,28 @@ Planned additions: `components/form/`.
   Category / Sort `ChoiceChips` (options may carry a `count`); with the panel closed, non-default choices show as a
   summary with Reset. No matches → `EmptyState` "No matching subscriptions" with `noResultsMessage` and "Clear
   filters" (resets search, status and category; keeps the sort).
+- **Reminders** (local notifications only — no push, no backend): one reminder per **active** subscription for
+  its `nextDueDate`, `APP_CONFIG.reminders` = 1 day before at 9:00 local time (user-configurable in Phase 7).
+  `reminderFor` skips cancelled subscriptions (no next due), **overdue** payments, and reminders whose time is not
+  after now; `planReminders` keeps the **50 soonest** (iOS allows 64 pending). Text never includes the amount
+  (lock screen): "Netflix renews tomorrow" / "Payment due 7 Jan 2026. Tap to view or record it."
+  **Sync, not hooks into mutations**: `useReminderSync()` (root layout) rebuilds the plan from store state and
+  `reconcileReminders` makes the OS schedule match it whenever subscriptions, payments, the date, the permission or the
+  foreground state change — so edits, payments, cancel, delete and restarts are all covered, and a second run is a
+  no-op. Our notifications carry `content.data = { kind: 'payment-reminder', subscriptionId, signature }` (signature =
+  due date, fire time and text); matching is by `subscriptionId + signature`, stale and duplicate ones are cancelled by
+  the **native id** that `scheduleNotificationAsync` returned (custom identifiers are never relied on), and other
+  notifications are never touched. Runs are serialised; queued plans collapse into the latest. Before data loads or
+  when loading failed the schedule is left alone; without permission our reminders are cleared. Android
+  re-registers scheduled notifications after reboot (library); a force-stop clears them until the next launch,
+  when the sync restores them. Delivery is best-effort (no exact-alarm permission), so Doze can delay it.
+- **Notification permission**: `reminderPermissionStore` maps the OS state to `granted | undetermined | denied |
+blocked` (provisional iOS counts as granted), re-read on start and on foreground. The OS prompt is shown once
+  automatically, after an active subscription is saved (`askForRemindersIfUndetermined`; never re-prompts after a
+  refusal), and from "Turn on reminders" on the details screen; when blocked, "Open settings". The Android channel
+  `payment-reminders` (importance DEFAULT — fixed once created) is created before any prompt (Android 13+ shows none
+  without a channel). Tapping a reminder pushes `/subscription/[id]` over the tabs (`useReminderResponses`, cold start
+  via `getLastNotificationResponse`, each response handled once).
 - **Hydration**: `useHydrateSubscriptions()` in the root layout loads saved subscriptions and payments once at
   startup.
 - **Store**: holds `subscriptions` and `payments` (`addSubscription(input, initialPayment?)`, `recordPayment`,
@@ -244,7 +274,15 @@ Planned additions: `components/form/`.
   `@react-native-community/datetimepicker`, and AsyncStorage (official mock) per test file. Screens using the app
   store reset it with `subscriptionStore.setState(...)` in `beforeEach`.
 - Persistence across restarts: `src/store/persistence.test.ts` builds two stores over the same mocked storage.
-- Run on device: Expo Go on Android. Phase 6 (notifications) switches to a development build.
+- `expo-notifications` is mocked for every test by `__mocks__/expo-notifications.ts` (re-exports
+  `src/test/expoNotificationsMock.ts`); drive it with `notificationsMock` (`reset`, `setPermission`, `scheduled`,
+  `setLaunchResponse`, `tap`, ...). Tests that use the reminder permission reset `reminderPermissionStore`.
+- Run on device: Expo Go on Android for ordinary UI work (local notifications work there too); the **development
+  build** is the reference for notification testing (delivery, channel, icon, taps from a killed app, reboot).
+  Phase 6 status on an Android device (EAS development build): the implementation and the notification
+  infrastructure (permission prompt, `payment-reminders` channel, local delivery, icon) are verified; **pending**
+  end-to-end checks: a real billing reminder firing at its scheduled time, and tapping it opening the subscription's
+  details (warm and cold start).
 
 ## Dependency notes
 
@@ -262,6 +300,11 @@ Planned additions: `components/form/`.
 - `expo-asset`: required at runtime by `expo-font`; installed directly because npm nested it under `expo/`, where
   Jest could not resolve it.
 - `@testing-library/react-native` (dev, v14) with its `test-renderer` peer.
+- `expo-notifications` (~58.1): local reminders. Config plugin in `app.json` (white 96 px `notification-icon.png`,
+  primary tint, `enableRemoteNotifications: false`). Import enums by name (`import { AndroidImportance } ...`):
+  eslint-plugin-import's namespace check can't follow them.
+- `expo-dev-client` (~58.0) + `eas.json` `development` profile (internal APK). App ids: `com.chiragmalik.subtrack`
+  (Android package and iOS bundle identifier — permanent once published).
 - `zustand` (v5): state. Stores are built with `createStore` from `zustand/vanilla` and read via `useStore`.
 
 ## Roadmap
@@ -273,7 +316,9 @@ Planned additions: `components/form/`.
 - [x] Phase 4 — Dashboard & insights: totals, upcoming payments, category breakdowns
 - [x] Phase 4.1 — Manual payment tracking, payment history, Insights integration, cancellation and deletion behaviour
 - [x] Phase 5 — Search, filter, sort
-- [ ] Phase 6 — Reminders (expo-notifications, development build)
+- [x] Phase 6 — Reminders (expo-notifications, development build) — implementation and Android notification
+      infrastructure verified on device; billing-reminder delivery and tap → subscription details still pending
+      end-to-end device verification (see Testing)
 - [ ] Phase 7 — Settings: currency, theme, default reminder, JSON export/import, clear data
 - [ ] Phase 8 — Polish & release prep: a11y, error boundary, icons/splash, EAS profiles
 - [ ] Phase 9 — Backend, auth, cloud sync

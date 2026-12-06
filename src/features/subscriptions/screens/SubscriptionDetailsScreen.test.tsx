@@ -1,7 +1,10 @@
 import { act, fireEvent, screen } from '@testing-library/react-native';
-import { Alert, type AlertButton } from 'react-native';
+import { Alert, type AlertButton, Linking } from 'react-native';
+
+import { reminderPermissionStore } from '@/notifications/reminderPermission';
 
 import { subscriptionStore } from '@/store/useSubscriptionStore';
+import { notificationsMock } from '@/test/expoNotificationsMock';
 import { renderWithProviders } from '@/test/render';
 import { buildFailedPayment, buildPaidPayment } from '@/test/paymentFixtures';
 import { buildSubscription, buildSubscriptionInput } from '@/test/subscriptionFixtures';
@@ -30,6 +33,8 @@ const netflix = buildSubscription({
 
 beforeEach(() => {
   jest.clearAllMocks();
+  notificationsMock.reset();
+  reminderPermissionStore.setState({ permission: 'granted' });
   subscriptionStore.setState({ ...initialState, status: 'ready', subscriptions: [netflix] });
 });
 
@@ -286,6 +291,67 @@ describe('SubscriptionDetailsScreen', () => {
     expect(mockRouter.back).not.toHaveBeenCalled();
     expect(screen.getByText('Netflix', { exact: true })).toBeOnTheScreen();
     expect(screen.getByRole('button', { name: 'Delete subscription' })).toBeEnabled();
+  });
+
+  describe('reminders', () => {
+    // Quarterly from 7 Jan, tracked from 7 Apr: next due 7 Apr, so reminded on 6 Apr at 9:00.
+    const upcoming = { ...netflix, paymentsTrackedFrom: '2026-04-07' };
+
+    it('shows when the next reminder is sent', async () => {
+      subscriptionStore.setState({ subscriptions: [upcoming] });
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+      expect(screen.getByText('Reminders')).toBeOnTheScreen();
+      expect(screen.getByText('Reminder on 6 Apr 2026 at 9:00 am')).toBeOnTheScreen();
+      expect(screen.getByText('Sent 1 day before each payment, at 9:00 am.')).toBeOnTheScreen();
+    });
+
+    it('explains that overdue payments get no reminder', async () => {
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />); // due 7 Jan: overdue
+      expect(screen.getByText('No reminder for this payment')).toBeOnTheScreen();
+    });
+
+    it('reads the permission when it is not known yet', async () => {
+      reminderPermissionStore.setState({ permission: 'unknown' });
+      subscriptionStore.setState({ subscriptions: [upcoming] });
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+      expect(await screen.findByText('Reminder on 6 Apr 2026 at 9:00 am')).toBeOnTheScreen();
+    });
+
+    it('turns reminders on from the details screen', async () => {
+      notificationsMock.setPermission('undetermined', { afterRequest: 'granted' });
+      reminderPermissionStore.setState({ permission: 'undetermined' });
+      subscriptionStore.setState({ subscriptions: [upcoming] });
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+
+      expect(screen.getByText('Reminders are off')).toBeOnTheScreen();
+      await fireEvent.press(screen.getByRole('button', { name: 'Turn on reminders' }));
+      expect(await screen.findByText('Reminder on 6 Apr 2026 at 9:00 am')).toBeOnTheScreen();
+    });
+
+    it('stays off when the prompt is refused', async () => {
+      notificationsMock.setPermission('undetermined', { afterRequest: 'denied' });
+      reminderPermissionStore.setState({ permission: 'undetermined' });
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+      await fireEvent.press(screen.getByRole('button', { name: 'Turn on reminders' }));
+      expect(screen.getByText('Reminders are off')).toBeOnTheScreen();
+    });
+
+    it('sends the user to system settings when notifications are blocked', async () => {
+      const openSettings = jest.spyOn(Linking, 'openSettings').mockResolvedValue(undefined);
+      reminderPermissionStore.setState({ permission: 'blocked' });
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+
+      expect(screen.getByText('Notifications are blocked')).toBeOnTheScreen();
+      await fireEvent.press(screen.getByRole('button', { name: 'Open settings' }));
+      expect(openSettings).toHaveBeenCalled();
+    });
+
+    it('has no reminders for cancelled subscriptions', async () => {
+      subscriptionStore.setState({ subscriptions: [{ ...upcoming, status: 'cancelled' }] });
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+      expect(screen.queryByText('Reminders')).not.toBeOnTheScreen();
+      expect(screen.queryByText(/Reminder on/)).not.toBeOnTheScreen();
+    });
   });
 
   it('shows a not-found state for unknown ids', async () => {

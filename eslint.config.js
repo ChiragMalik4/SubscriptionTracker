@@ -9,6 +9,12 @@ const STORAGE_PACKAGES = {
   message: 'Use a repository (src/data/) instead of touching device storage directly.',
 };
 
+// Local notifications are reachable only through src/notifications/.
+const NOTIFICATION_PACKAGES = {
+  group: ['expo-notifications'],
+  message: 'Use the notifications layer (src/notifications/) instead of expo-notifications.',
+};
+
 const UI_LAYERS = ['@/app/*', '@/features/*', '@/components/*', '@/theme/*', '@/theme'];
 
 module.exports = defineConfig([
@@ -25,7 +31,7 @@ module.exports = defineConfig([
     // UI and routes never touch storage: UI → hook → store → repository → storage adapter.
     files: ['src/**/*.{ts,tsx}'],
     rules: {
-      'no-restricted-imports': ['error', { patterns: [STORAGE_PACKAGES] }],
+      'no-restricted-imports': ['error', { patterns: [STORAGE_PACKAGES, NOTIFICATION_PACKAGES] }],
     },
   },
   {
@@ -42,10 +48,11 @@ module.exports = defineConfig([
               message: 'domain/ must stay framework-free (pure TypeScript).',
             },
             {
-              group: [...UI_LAYERS, '@/store/*', '@/data/*', '@/config/*'],
+              group: [...UI_LAYERS, '@/store/*', '@/data/*', '@/config/*', '@/notifications/*'],
               message: 'domain/ must not import from outer layers.',
             },
             STORAGE_PACKAGES,
+            NOTIFICATION_PACKAGES,
           ],
         },
       ],
@@ -59,8 +66,12 @@ module.exports = defineConfig([
         'error',
         {
           patterns: [
-            { group: UI_LAYERS, message: 'store/ must not import from UI layers.' },
+            {
+              group: [...UI_LAYERS, '@/notifications/*'],
+              message: 'store/ must not import from UI or notifications layers.',
+            },
             STORAGE_PACKAGES,
+            NOTIFICATION_PACKAGES,
           ],
         },
       ],
@@ -75,10 +86,11 @@ module.exports = defineConfig([
         {
           patterns: [
             {
-              group: [...UI_LAYERS, '@/store/*', '@/data/*'],
+              group: [...UI_LAYERS, '@/store/*', '@/data/*', '@/notifications/*'],
               message: 'lib/ may import only domain/ and config/ (plus React/React Native).',
             },
             STORAGE_PACKAGES,
+            NOTIFICATION_PACKAGES,
           ],
         },
       ],
@@ -94,10 +106,11 @@ module.exports = defineConfig([
         {
           patterns: [
             {
-              group: [...UI_LAYERS, '@/store/*'],
-              message: 'data/ must not import from UI or state layers.',
+              group: [...UI_LAYERS, '@/store/*', '@/notifications/*'],
+              message: 'data/ must not import from UI, state or notifications layers.',
             },
             STORAGE_PACKAGES,
+            NOTIFICATION_PACKAGES,
           ],
         },
       ],
@@ -112,9 +125,29 @@ module.exports = defineConfig([
         {
           patterns: [
             {
-              group: [...UI_LAYERS, '@/store/*'],
-              message: 'data/ must not import from UI or state layers.',
+              group: [...UI_LAYERS, '@/store/*', '@/notifications/*'],
+              message: 'data/ must not import from UI, state or notifications layers.',
             },
+            NOTIFICATION_PACKAGES,
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Notifications layer: the only place allowed to import expo-notifications. It reads state
+    // (store, domain) and never depends on UI; screens use its hooks.
+    files: ['src/notifications/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: UI_LAYERS,
+              message: 'notifications/ must not import from UI layers.',
+            },
+            STORAGE_PACKAGES,
           ],
         },
       ],

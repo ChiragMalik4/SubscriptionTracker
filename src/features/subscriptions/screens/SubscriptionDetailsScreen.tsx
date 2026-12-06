@@ -27,6 +27,7 @@ import { useToday } from '@/lib/hooks/useToday';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
+import { ReminderStatus } from '../components/ReminderStatus';
 import { usePayments } from '../hooks/usePayments';
 import { useSubscription } from '../hooks/useSubscription';
 import { pricePerCycle } from '../labels';
@@ -233,6 +234,13 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
           )}
         </Card>
       </View>
+
+      {isActive ? (
+        <View>
+          <SectionHeader title="Reminders" />
+          <ReminderStatus subscription={subscription} payments={payments} />
+        </View>
+      ) : null}
 
       <View style={styles.actions}>
         {isActive ? (

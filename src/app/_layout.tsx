@@ -1,16 +1,30 @@
 import { useFonts } from 'expo-font';
-import { ThemeProvider as NavigationThemeProvider, Stack } from 'expo-router';
+import { ThemeProvider as NavigationThemeProvider, Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 
 import { NavigationBackdrop } from '@/components/navigation/NavigationBackdrop';
 import { toNavigationTheme } from '@/components/navigation/navigationTheme';
+import { configureNotificationHandler } from '@/notifications/notificationSetup';
+import { useReminderResponses } from '@/notifications/useReminderResponses';
+import { useReminderSync } from '@/notifications/useReminderSync';
 import { useHydrateSubscriptions } from '@/store/useSubscriptionStore';
 import { ThemeProvider, useTheme } from '@/theme';
 import { appFonts } from '@/theme/fonts';
 
+// Reminders arriving while the app is open still show as a banner.
+configureNotificationHandler();
+
 function RootNavigator() {
   const theme = useTheme();
+  const router = useRouter();
+  // Tapping a reminder opens its subscription (pushed over the tabs, so Back returns to them).
+  useReminderResponses(
+    useCallback(
+      (id: string) => router.push({ pathname: '/subscription/[id]', params: { id } }),
+      [router],
+    ),
+  );
   const navigationTheme = useMemo(() => toNavigationTheme(theme), [theme]);
   const h3 = theme.typography.h3;
   return (
@@ -60,6 +74,8 @@ export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts(appFonts);
   // Start reading saved subscriptions while fonts load.
   useHydrateSubscriptions();
+  // Keep scheduled payment reminders in step with the data, including after restarts.
+  useReminderSync();
 
   // Hold the first frame until Inter is ready; on failure fall back to the system font.
   if (!fontsLoaded && !fontError) {

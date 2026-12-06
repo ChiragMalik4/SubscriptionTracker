@@ -1,4 +1,4 @@
-import { displayDate, displayPeriod, money, monthLabel, relativeDays } from './format';
+import { displayDate, displayPeriod, money, monthLabel, relativeDays, timeOfDay } from './format';
 
 describe('format', () => {
   it('formats money in INR with Indian digit grouping', () => {
@@ -12,6 +12,11 @@ describe('format', () => {
     expect(monthLabel('2026-04-30', 'narrow')).toBe('A');
     expect(displayPeriod('2026-03-01', '2026-03-05')).toBe('1 Mar 2026 – 5 Mar 2026');
     expect(displayPeriod('2026-03-01', '2026-03-01')).toBe('1 Mar 2026');
+  });
+
+  it('formats a time of day in the app locale', () => {
+    expect(timeOfDay(9 * 60)).toBe('9:00 am');
+    expect(timeOfDay(21 * 60 + 5)).toBe('9:05 pm');
   });
 
   it('describes day offsets', () => {

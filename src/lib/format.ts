@@ -18,6 +18,17 @@ export const displayPeriod = (start: IsoDate, end: IsoDate) =>
 export const monthLabel = (date: IsoDate, width: 'short' | 'narrow' = 'short') =>
   formatIsoMonth(date, APP_CONFIG.locale, width);
 
+const timeFormatter = new Intl.DateTimeFormat(APP_CONFIG.locale, {
+  hour: 'numeric',
+  minute: '2-digit',
+});
+
+/** "9:00 am" for minutes since midnight, in the app locale. */
+export function timeOfDay(minutesOfDay: number): string {
+  const date = new Date(2000, 0, 1, Math.floor(minutesOfDay / 60), minutesOfDay % 60);
+  return timeFormatter.format(date);
+}
+
 /** "today", "tomorrow", "in 5 days". */
 export function relativeDays(days: number): string {
   if (days === 0) return 'today';
