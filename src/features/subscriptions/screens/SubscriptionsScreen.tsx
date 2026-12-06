@@ -1,35 +1,42 @@
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
-import { ScrollView, StyleSheet } from 'react-native';
+import { useMemo, useState } from 'react';
+import { ScrollView, StyleSheet, View } from 'react-native';
 
 import {
   Card,
   Chip,
+  ChoiceChips,
   EmptyState,
   IconButton,
   LoadingState,
   Screen,
   ScreenHeader,
   Text,
+  TextField,
 } from '@/components/ui';
-import { nextDueDate } from '@/domain/payment/paymentSchedule';
 import { useToday } from '@/lib/hooks/useToday';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
 import { SubscriptionListItem } from '../components/SubscriptionListItem';
 import {
-  countByStatus,
-  filterAndSortSubscriptions,
+  buildSubscriptionList,
+  DEFAULT_LIST_QUERY,
+  hasPanelSettings,
+  LIST_SORT_CHOICES,
+  type ListQuery,
+  noResultsMessage,
+  panelSummary,
   STATUS_FILTERS,
-  type StatusFilter,
 } from '../subscriptionList';
 
 export function SubscriptionsScreen() {
   const router = useRouter();
   const styles = useThemedStyles(createStyles);
   const today = useToday();
-  const [filter, setFilter] = useState<StatusFilter>('all');
+  const [query, setQuery] = useState<ListQuery>(DEFAULT_LIST_QUERY);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const subscriptions = useSubscriptionStore((s) => s.subscriptions);
   const payments = useSubscriptionStore((s) => s.payments);
@@ -38,9 +45,26 @@ export function SubscriptionsScreen() {
   const loadIssues = useSubscriptionStore((s) => s.loadIssues);
   const hydrate = useSubscriptionStore((s) => s.hydrate);
 
+  const view = useMemo(
+    () => buildSubscriptionList(subscriptions, payments, query),
+    [subscriptions, payments, query],
+  );
+
+  // Search and the filter panel only apply once there is a list to narrow.
+  const canFilter = status === 'ready' && subscriptions.length > 0;
   const addSubscription = () => router.push('/subscription/new');
-  const counts = countByStatus(subscriptions);
-  const visible = filterAndSortSubscriptions(subscriptions, filter, payments);
+  const update = (changes: Partial<ListQuery>) => setQuery((q) => ({ ...q, ...changes }));
+  const closeSearch = () => {
+    setSearchOpen(false);
+    update({ search: '' });
+  };
+  // Sorting never hides anything, so clearing filters keeps the chosen sort.
+  const clearFilters = () => {
+    setSearchOpen(false);
+    setQuery((q) => ({ ...DEFAULT_LIST_QUERY, sort: q.sort }));
+  };
+  const resetPanel = () =>
+    update({ category: DEFAULT_LIST_QUERY.category, sort: DEFAULT_LIST_QUERY.sort });
 
   function renderContent() {
     if (status === 'idle' || status === 'loading') {
@@ -69,6 +93,25 @@ export function SubscriptionsScreen() {
     }
     return (
       <>
+        {searchOpen ? (
+          <View style={styles.searchRow}>
+            <View style={styles.searchField}>
+              <TextField
+                icon="search-outline"
+                placeholder="Search by name"
+                accessibilityLabel="Search by name"
+                value={query.search}
+                onChangeText={(search) => update({ search })}
+                autoFocus
+                autoCorrect={false}
+                autoCapitalize="none"
+                returnKeyType="search"
+              />
+            </View>
+            <IconButton icon="close" accessibilityLabel="Close search" onPress={closeSearch} />
+          </View>
+        ) : null}
+
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -78,20 +121,44 @@ export function SubscriptionsScreen() {
             <Chip
               key={value}
               label={label}
-              count={counts[value]}
-              selected={filter === value}
-              onPress={() => setFilter(value)}
+              count={view.statusCounts[value]}
+              selected={query.status === value}
+              onPress={() => update({ status: value })}
             />
           ))}
         </ScrollView>
 
-        {visible.length > 0 ? (
+        {filtersOpen ? (
+          <Card style={styles.panel}>
+            <ChoiceChips
+              label="Category"
+              options={view.categoryOptions}
+              value={query.category}
+              onChange={(category) => update({ category })}
+            />
+            <ChoiceChips
+              label="Sort by"
+              options={LIST_SORT_CHOICES}
+              value={query.sort}
+              onChange={(sort) => update({ sort })}
+            />
+          </Card>
+        ) : hasPanelSettings(query) ? (
+          <View style={styles.summary}>
+            <Text variant="bodySmall" tone="secondary" style={styles.summaryText}>
+              {panelSummary(query)}
+            </Text>
+            <Chip label="Reset" onPress={resetPanel} />
+          </View>
+        ) : null}
+
+        {view.rows.length > 0 ? (
           <Card padding="none">
-            {visible.map((subscription, index) => (
+            {view.rows.map(({ subscription, nextDue }, index) => (
               <SubscriptionListItem
                 key={subscription.id}
                 subscription={subscription}
-                nextDue={nextDueDate(subscription, payments)}
+                nextDue={nextDue}
                 today={today}
                 divider={index > 0}
                 onPress={() =>
@@ -101,11 +168,12 @@ export function SubscriptionsScreen() {
             ))}
           </Card>
         ) : (
-          <Card>
-            <Text variant="bodySmall" tone="secondary" style={styles.center}>
-              {`No ${filter} subscriptions.`}
-            </Text>
-          </Card>
+          <EmptyState
+            icon="search-outline"
+            title="No matching subscriptions"
+            message={noResultsMessage(query)}
+            action={{ label: 'Clear filters', onPress: clearFilters }}
+          />
         )}
       </>
     );
@@ -117,8 +185,18 @@ export function SubscriptionsScreen() {
         title="Subscriptions"
         actions={
           <>
-            {/* Search arrives in Phase 5. */}
-            <IconButton icon="search-outline" accessibilityLabel="Search subscriptions" />
+            <IconButton
+              icon="search-outline"
+              accessibilityLabel="Search subscriptions"
+              onPress={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+              disabled={!canFilter}
+            />
+            <IconButton
+              icon="options-outline"
+              accessibilityLabel={filtersOpen ? 'Hide filter and sort' : 'Filter and sort'}
+              onPress={() => setFiltersOpen((open) => !open)}
+              disabled={!canFilter}
+            />
             <IconButton
               icon="add"
               variant="primary"
@@ -148,7 +226,23 @@ const createStyles = (theme: Theme) =>
     chips: {
       gap: theme.spacing.sm,
     },
-    center: {
-      textAlign: 'center',
+    searchRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+    },
+    searchField: {
+      flex: 1,
+    },
+    panel: {
+      gap: theme.spacing.lg,
+    },
+    summary: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: theme.spacing.sm,
+    },
+    summaryText: {
+      flex: 1,
     },
   });

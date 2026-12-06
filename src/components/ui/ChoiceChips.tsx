@@ -5,7 +5,8 @@ import { type Theme, useThemedStyles } from '@/theme';
 import { Chip } from './Chip';
 import { Text } from './Text';
 
-export type Choice<T extends string> = { value: T; label: string };
+/** `count` shows an optional count badge on the chip (e.g. matching items). */
+export type Choice<T extends string> = { value: T; label: string; count?: number };
 
 type ChoiceChipsProps<T extends string> = {
   label: string;
@@ -36,6 +37,7 @@ export function ChoiceChips<T extends string>({
             key={option.value}
             label={option.label}
             selected={option.value === value}
+            {...(option.count === undefined ? {} : { count: option.count })}
             onPress={() => onChange(option.value)}
           />
         ))}

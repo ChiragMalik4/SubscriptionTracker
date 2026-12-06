@@ -26,6 +26,27 @@ beforeEach(() => {
   setStore({});
 });
 
+// Next due: Spotify 7 Jan, Netflix 20 Jan. Yearly cost: Adobe > Zoom > Netflix > Spotify.
+const netflix = buildSubscription({ id: 'n', name: 'Netflix', anchorDate: '2026-01-20' });
+const spotify = buildSubscription({ id: 's', name: 'Spotify', amount: 11900, category: 'music' });
+const adobe = buildSubscription({
+  id: 'a',
+  name: 'Adobe',
+  amount: 167500,
+  status: 'cancelled',
+  category: 'productivity',
+});
+const zoom = buildSubscription({ id: 'z', name: 'Zoom', amount: 99900, status: 'cancelled' });
+const NAMES = /^(Netflix|Spotify|Adobe|Zoom)$/;
+
+/** Row titles in display order. */
+const rowNames = () => screen.queryAllByText(NAMES).map((node) => String(node.props.children));
+
+async function renderList() {
+  setStore({ status: 'ready', subscriptions: [zoom, netflix, adobe, spotify] });
+  await renderWithProviders(<SubscriptionsScreen />);
+}
+
 describe('SubscriptionsScreen', () => {
   it('shows a loading state while subscriptions load', async () => {
     setStore({ status: 'loading' });
@@ -130,6 +151,119 @@ describe('SubscriptionsScreen', () => {
     expect(screen.getByRole('button', { name: 'Active, 0' })).toBeOnTheScreen();
     await fireEvent.press(screen.getByRole('button', { name: 'Cancelled, 1' }));
     expect(screen.getByText('Netflix')).toBeOnTheScreen();
+  });
+
+  describe('search, filter and sort', () => {
+    it('searches by name and restores the list when search is closed', async () => {
+      await renderList();
+      expect(screen.queryByLabelText('Search by name')).not.toBeOnTheScreen();
+
+      await fireEvent.press(screen.getByRole('button', { name: 'Search subscriptions' }));
+      const field = screen.getByLabelText('Search by name');
+      expect(field.props.autoFocus).toBe(true);
+      await fireEvent.changeText(field, '  FLIX ');
+      expect(rowNames()).toEqual(['Netflix']);
+      // Status counts follow the search.
+      expect(screen.getByRole('button', { name: 'All, 1' })).toBeOnTheScreen();
+      expect(screen.getByRole('button', { name: 'Cancelled, 0' })).toBeOnTheScreen();
+
+      await fireEvent.press(screen.getByRole('button', { name: 'Close search' }));
+      expect(screen.queryByLabelText('Search by name')).not.toBeOnTheScreen();
+      expect(rowNames()).toEqual(['Spotify', 'Netflix', 'Adobe', 'Zoom']);
+    });
+
+    it('filters by category from the filter panel, with counts', async () => {
+      await renderList();
+      await fireEvent.press(screen.getByRole('button', { name: 'Filter and sort' }));
+
+      expect(screen.getByLabelText('Category')).toBeOnTheScreen();
+      expect(
+        screen.getByRole('button', { name: 'All categories, 4', selected: true }),
+      ).toBeOnTheScreen();
+      await fireEvent.press(screen.getByRole('button', { name: 'Entertainment, 2' }));
+      expect(rowNames()).toEqual(['Netflix', 'Zoom']);
+      expect(screen.getByRole('button', { name: 'Active, 1' })).toBeOnTheScreen();
+
+      // Category options don't disappear when other filters change; counts do.
+      await fireEvent.press(screen.getByRole('button', { name: 'Active, 1' }));
+      expect(screen.getByRole('button', { name: 'Productivity, 0' })).toBeOnTheScreen();
+    });
+
+    it('sorts by name, price and next payment', async () => {
+      await renderList();
+      expect(rowNames()).toEqual(['Spotify', 'Netflix', 'Adobe', 'Zoom']);
+      await fireEvent.press(screen.getByRole('button', { name: 'Filter and sort' }));
+      expect(screen.getByLabelText('Sort by')).toBeOnTheScreen();
+
+      await fireEvent.press(screen.getByRole('button', { name: 'Name (A–Z)' }));
+      expect(rowNames()).toEqual(['Adobe', 'Netflix', 'Spotify', 'Zoom']);
+      await fireEvent.press(screen.getByRole('button', { name: 'Price (highest first)' }));
+      expect(rowNames()).toEqual(['Adobe', 'Zoom', 'Netflix', 'Spotify']);
+      await fireEvent.press(screen.getByRole('button', { name: 'Next payment' }));
+      expect(rowNames()).toEqual(['Spotify', 'Netflix', 'Adobe', 'Zoom']);
+    });
+
+    it('summarises hidden panel choices and resets them', async () => {
+      await renderList();
+      await fireEvent.press(screen.getByRole('button', { name: 'Filter and sort' }));
+      await fireEvent.press(screen.getByRole('button', { name: 'Entertainment, 2' }));
+      await fireEvent.press(screen.getByRole('button', { name: 'Price (highest first)' }));
+      await fireEvent.press(screen.getByRole('button', { name: 'Hide filter and sort' }));
+
+      expect(screen.getByText('Entertainment · Sorted by price')).toBeOnTheScreen();
+      expect(rowNames()).toEqual(['Zoom', 'Netflix']);
+      await fireEvent.press(screen.getByRole('button', { name: 'Reset' }));
+
+      expect(screen.queryByText('Entertainment · Sorted by price')).not.toBeOnTheScreen();
+      expect(rowNames()).toEqual(['Spotify', 'Netflix', 'Adobe', 'Zoom']);
+    });
+
+    it('combines search, status and category', async () => {
+      await renderList();
+      await fireEvent.press(screen.getByRole('button', { name: 'Search subscriptions' }));
+      await fireEvent.changeText(screen.getByLabelText('Search by name'), 'o');
+      await fireEvent.press(screen.getByRole('button', { name: 'Cancelled, 2' }));
+      expect(rowNames()).toEqual(['Adobe', 'Zoom']);
+
+      await fireEvent.press(screen.getByRole('button', { name: 'Filter and sort' }));
+      await fireEvent.press(screen.getByRole('button', { name: 'Entertainment, 1' }));
+      expect(rowNames()).toEqual(['Zoom']);
+    });
+
+    it('explains an empty result and clears filters but keeps the sort', async () => {
+      await renderList();
+      await fireEvent.press(screen.getByRole('button', { name: 'Filter and sort' }));
+      await fireEvent.press(screen.getByRole('button', { name: 'Name (A–Z)' }));
+      await fireEvent.press(screen.getByRole('button', { name: 'Music, 1' }));
+      await fireEvent.press(screen.getByRole('button', { name: 'Search subscriptions' }));
+      await fireEvent.changeText(screen.getByLabelText('Search by name'), 'zzz');
+
+      expect(rowNames()).toEqual([]);
+      expect(screen.getByText('No matching subscriptions')).toBeOnTheScreen();
+      expect(screen.getByText('No subscriptions in Music match “zzz”.')).toBeOnTheScreen();
+
+      await fireEvent.press(screen.getByRole('button', { name: 'Clear filters' }));
+      expect(screen.queryByLabelText('Search by name')).not.toBeOnTheScreen();
+      expect(
+        screen.getByRole('button', { name: 'All categories, 4', selected: true }),
+      ).toBeOnTheScreen();
+      expect(screen.getByRole('button', { name: 'Name (A–Z)', selected: true })).toBeOnTheScreen();
+      expect(rowNames()).toEqual(['Adobe', 'Netflix', 'Spotify', 'Zoom']);
+    });
+
+    it('shows the no-results state for an empty status', async () => {
+      setStore({ status: 'ready', subscriptions: [netflix] });
+      await renderWithProviders(<SubscriptionsScreen />);
+      await fireEvent.press(screen.getByRole('button', { name: 'Cancelled, 0' }));
+      expect(screen.getByText('No cancelled subscriptions.')).toBeOnTheScreen();
+    });
+
+    it('disables search and filters until there are subscriptions', async () => {
+      setStore({ status: 'ready' });
+      await renderWithProviders(<SubscriptionsScreen />);
+      expect(screen.getByRole('button', { name: 'Search subscriptions' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Filter and sort' })).toBeDisabled();
+    });
   });
 
   it('warns when some saved data could not be read', async () => {

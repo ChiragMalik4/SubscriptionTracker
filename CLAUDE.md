@@ -82,7 +82,8 @@ src/
 │   └── payment/            # Payment types, schedule (next due, expected, duplicate rules), paid spending
 ├── features/
 │   ├── subscriptions/      # screens/ (list, add, details, edit, record payment), components/ (form, row),
-│   │                       # hooks/, form/ (subscription + payment form schemas), subscriptionList.ts, labels.ts
+│   │                       # hooks/, form/ (subscription + payment form schemas), labels.ts,
+│   │                       # subscriptionList.ts (search/filter/sort view model)
 │   ├── home/               # screens/, components/ (StatCard), hooks/useDashboard, dashboard.ts (view model)
 │   ├── insights/           # screens/, hooks/useInsights, insights.ts (ranges + view model)
 │   └── settings/           # screens/
@@ -201,6 +202,20 @@ Planned additions: `components/form/`.
 - **History limits**: history exists only from when payments are recorded — upgraded data starts empty and nothing
   is backfilled, so totals before the user starts recording are ₹0. Subscription status changes (cancellation
   dates) and price changes aren't recorded themselves; payments carry the amounts that matter for spending.
+- **Subscription list** (`features/subscriptions/subscriptionList.ts`, `buildSubscriptionList`): a `ListQuery`
+  (`search`, `status`, `category`, `sort`) held in `SubscriptionsScreen` local state — not in the store and not
+  persisted (a saved sort preference belongs to Phase 7) — and applied in one `useMemo`. Search matches the name only,
+  as a substring ignoring case, accents and extra whitespace (`normalizeSearchText`). Status and category are
+  single-select. Sorts have a fixed direction: **Next payment** (default) — soonest `nextDueDate` first, so overdue
+  leads; rows without one (cancelled subscriptions) go last; **Name** A–Z (`Intl.Collator`, base sensitivity, numeric);
+  **Price** — highest `yearlyCost` first so cycles compare fairly. Name and Price mix statuses; every sort breaks
+  ties by name, then id. Counts are dynamic: status counts within search + category, category counts within
+  search + status. Category options come from **all** subscriptions (never from the filtered rows) plus the selected
+  one, so they don't disappear while filtering. Next due dates are computed once per row, not per comparison. UI:
+  the header search button opens a search field (× closes and clears it); the Filters button opens a panel with
+  Category / Sort `ChoiceChips` (options may carry a `count`); with the panel closed, non-default choices show as a
+  summary with Reset. No matches → `EmptyState` "No matching subscriptions" with `noResultsMessage` and "Clear
+  filters" (resets search, status and category; keeps the sort).
 - **Hydration**: `useHydrateSubscriptions()` in the root layout loads saved subscriptions and payments once at
   startup.
 - **Store**: holds `subscriptions` and `payments` (`addSubscription(input, initialPayment?)`, `recordPayment`,
@@ -257,7 +272,7 @@ Planned additions: `components/form/`.
 - [x] Phase 3 — Subscription CRUD: forms + validation, list, details, categories
 - [x] Phase 4 — Dashboard & insights: totals, upcoming payments, category breakdowns
 - [x] Phase 4.1 — Manual payment tracking, payment history, Insights integration, cancellation and deletion behaviour
-- [ ] Phase 5 — Search, filter, sort
+- [x] Phase 5 — Search, filter, sort
 - [ ] Phase 6 — Reminders (expo-notifications, development build)
 - [ ] Phase 7 — Settings: currency, theme, default reminder, JSON export/import, clear data
 - [ ] Phase 8 — Polish & release prep: a11y, error boundary, icons/splash, EAS profiles
