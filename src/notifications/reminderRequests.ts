@@ -1,12 +1,12 @@
 import { z } from 'zod';
 
-import { APP_CONFIG } from '@/config/app.config';
 import { daysBetween, toIsoDate } from '@/domain/date/isoDate';
 import { type Payment } from '@/domain/payment/payment.types';
 import {
   planReminders,
   type PlannedReminder,
   type ReminderMoment,
+  type ReminderTiming,
 } from '@/domain/reminder/reminders';
 import { type Subscription } from '@/domain/subscription/subscription.types';
 import { displayDate, relativeDays } from '@/lib/format';
@@ -68,13 +68,18 @@ export function toReminderRequest(plan: PlannedReminder): ReminderRequest {
   };
 }
 
-/** Every reminder that should be scheduled at `now`, with the app's reminder timing. */
+/**
+ * Every reminder that should be scheduled at `now` with `timing` (the user's lead time at the
+ * app's reminder time); none when reminders are turned off (`null`).
+ */
 export function buildReminderRequests(
   subscriptions: readonly Subscription[],
   payments: readonly Payment[],
+  timing: ReminderTiming | null,
   now: Date,
 ): ReminderRequest[] {
-  return planReminders(subscriptions, payments, APP_CONFIG.reminders, toReminderMoment(now)).map(
+  if (timing === null) return [];
+  return planReminders(subscriptions, payments, timing, toReminderMoment(now)).map(
     toReminderRequest,
   );
 }

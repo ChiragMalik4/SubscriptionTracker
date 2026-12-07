@@ -2,6 +2,7 @@ import { ZodError } from 'zod';
 
 import { assertValidPayment, parsePayment } from '@/data/payments/payment.schema';
 import { migrate, UnsupportedDataVersionError } from '@/data/persistence/migrate';
+import { type RecoveryCopy } from '@/data/persistence/recoveryCopy';
 import { type KeyValueStorage } from '@/data/storage/keyValueStorage';
 import { type IsoDate, toIsoDate } from '@/domain/date/isoDate';
 import { isPaid } from '@/domain/payment/payment';
@@ -22,6 +23,16 @@ import {
   type SubscriptionInput,
 } from '@/domain/subscription/subscription.types';
 
+import { checkDataset, type Dataset, describeDatasetProblems } from './dataset';
+import {
+  discardSnapshot,
+  IMPORT_SNAPSHOT_KEYS,
+  LEGACY_IMPORT_BACKUP_KEY,
+  occupiedOldestFirst,
+  pruneSnapshots,
+  readSnapshotSlots,
+  saveSnapshot,
+} from './importSnapshots';
 import {
   assertValidSubscription,
   parseSubscription,
@@ -37,6 +48,58 @@ export const SUBSCRIPTIONS_BACKUP_KEY = `${SUBSCRIPTIONS_STORAGE_KEY}/backup`;
 /** Raw copy of data as it was before a version upgrade, e.g. `subtrack/subscriptions/backup-v1`. */
 export const migrationBackupKey = (fromVersion: number) =>
   `${SUBSCRIPTIONS_STORAGE_KEY}/backup-v${fromVersion}`;
+const MIGRATION_BACKUP_VERSIONS = Array.from(
+  { length: SUBSCRIPTIONS_DATA_VERSION - 1 },
+  (_, i) => i + 1,
+);
+
+/**
+ * Every key this repository writes, main data first (what "clear all data" removes): the data, the
+ * damaged-data copy, pre-upgrade copies and the pre-import snapshot history (`importSnapshots.ts`).
+ */
+export const SUBSCRIPTION_STORAGE_KEYS: readonly string[] = [
+  SUBSCRIPTIONS_STORAGE_KEY,
+  SUBSCRIPTIONS_BACKUP_KEY,
+  ...MIGRATION_BACKUP_VERSIONS.map(migrationBackupKey),
+  ...IMPORT_SNAPSHOT_KEYS,
+  LEGACY_IMPORT_BACKUP_KEY,
+];
+
+/**
+ * Stored data an export leaves out. Each count is data the device still holds (or holds a raw copy
+ * of) that the backup file will not contain.
+ */
+export type ExportExclusions = {
+  /** Valid payments whose subscription isn't loaded (deleted earlier, or its record is invalid). */
+  hiddenPayments: number;
+  /** Records in the stored data that failed validation (a raw copy is in the recovery backup). */
+  invalidRecords: number;
+  /** The stored data couldn't be read at all (a raw copy is in the recovery backup). */
+  unreadable: boolean;
+  /** Raw recovery copies of subscription data kept on the device (never exported). */
+  recoveryCopies: RecoveryCopy[];
+};
+
+export type ExportSnapshot = Dataset & { exclusions: ExportExclusions };
+
+export const hasExclusions = (e: ExportExclusions) =>
+  e.hiddenPayments > 0 || e.invalidRecords > 0 || e.unreadable || e.recoveryCopies.length > 0;
+
+/** An import's data failed validation; nothing was written. */
+export class ImportValidationError extends Error {
+  constructor(readonly summary: string) {
+    super(`The backup can’t be imported: ${summary}.`);
+    this.name = 'ImportValidationError';
+  }
+}
+
+/** Some stored data couldn't be deleted. `remainingKeys` still hold data. */
+export class ClearDataError extends Error {
+  constructor(readonly remainingKeys: readonly string[]) {
+    super('Some subscription data couldn’t be deleted.');
+    this.name = 'ClearDataError';
+  }
+}
 
 export type LoadIssue =
   /** The stored blob could not be read at all; it was backed up and the list starts empty. */
@@ -107,6 +170,22 @@ export interface SubscriptionRepository {
   remove(id: string): Promise<void>;
   recordPayment(subscriptionId: string, draft: PaymentDraft): Promise<Payment>;
   removePayment(id: string): Promise<void>;
+  /** The data a backup contains (as `load` shows it) and what stored data it leaves out. */
+  exportSnapshot(): Promise<ExportSnapshot>;
+  /**
+   * Replaces all subscriptions and payments (import). The data is fully validated first
+   * (`ImportValidationError`, nothing written); the replaced raw data is saved as the newest
+   * pre-import snapshot, then the new data is written in one write, then snapshots beyond the
+   * history are pruned. If the snapshot can't be saved (`ImportSnapshotError`) nothing is written;
+   * if the data can't be written the snapshot is discarded again (putting back any copy it
+   * replaced), so every earlier copy is kept.
+   */
+  replaceAll(dataset: Dataset): Promise<Dataset>;
+  /**
+   * Deletes the stored data and every recovery copy. Throws `ClearDataError` listing what is
+   * left if any removal fails (the main data is removed first; if that fails, nothing else is).
+   */
+  clearAll(): Promise<void>;
 }
 
 type RepositoryOptions = {
@@ -279,6 +358,25 @@ export function createSubscriptionRepository(
     return payment;
   }
 
+  async function listRecoveryCopies(): Promise<RecoveryCopy[]> {
+    const copies: RecoveryCopy[] = [];
+    if ((await storage.getItem(SUBSCRIPTIONS_BACKUP_KEY)) !== null) {
+      copies.push({ kind: 'damaged-data' });
+    }
+    for (const fromVersion of MIGRATION_BACKUP_VERSIONS) {
+      if ((await storage.getItem(migrationBackupKey(fromVersion))) !== null) {
+        copies.push({ kind: 'pre-upgrade', fromVersion });
+      }
+    }
+    const takenAt: (string | null)[] = occupiedOldestFirst(await readSnapshotSlots(storage))
+      .reverse()
+      .map((slot) => slot.snapshot?.takenAt ?? null);
+    // The legacy single copy is older than any snapshot and has no recorded time.
+    if ((await storage.getItem(LEGACY_IMPORT_BACKUP_KEY)) !== null) takenAt.push(null);
+    if (takenAt.length > 0) copies.push({ kind: 'pre-import', takenAt });
+    return copies;
+  }
+
   return {
     load: () => exclusive(async () => (await read()).result),
 
@@ -352,6 +450,65 @@ export function createSubscriptionRepository(
         const data = await readForWrite();
         if (!data.payments.some((p) => p.id === id)) throw new PaymentNotFoundError(id);
         await write({ ...data, payments: data.payments.filter((p) => p.id !== id) });
+      }),
+
+    exportSnapshot: () =>
+      exclusive(async () => {
+        const { result, stored } = await read();
+        const invalid = result.issues.find((i) => i.kind === 'invalid-records');
+        const recoveryCopies = await listRecoveryCopies();
+        return {
+          subscriptions: result.subscriptions,
+          payments: result.payments,
+          exclusions: {
+            hiddenPayments: stored.payments.length - result.payments.length,
+            invalidRecords: invalid?.kind === 'invalid-records' ? invalid.count : 0,
+            unreadable: result.issues.some((i) => i.kind === 'corrupted'),
+            recoveryCopies,
+          },
+        };
+      }),
+
+    replaceAll: (dataset) =>
+      exclusive(async () => {
+        const check = checkDataset(dataset.subscriptions, dataset.payments);
+        if (!check.ok) throw new ImportValidationError(describeDatasetProblems(check.problems));
+        // Raw copy, read without parsing: also keeps data this version can't read.
+        const previous = await storage.getItem(SUBSCRIPTIONS_STORAGE_KEY);
+        const saved =
+          previous === null
+            ? null
+            : await saveSnapshot(storage, previous, {
+                id: generateId(),
+                takenAt: now().toISOString(),
+              });
+        try {
+          await write(check.dataset);
+        } catch (error) {
+          // The data wasn't replaced, so this snapshot isn't needed: earlier copies are untouched.
+          if (saved) await discardSnapshot(storage, saved).catch(() => undefined);
+          throw error;
+        }
+        await pruneSnapshots(storage);
+        return check.dataset;
+      }),
+
+    clearAll: () =>
+      exclusive(async () => {
+        try {
+          await storage.removeItem(SUBSCRIPTIONS_STORAGE_KEY);
+        } catch {
+          throw new ClearDataError(SUBSCRIPTION_STORAGE_KEYS);
+        }
+        const remaining: string[] = [];
+        for (const key of SUBSCRIPTION_STORAGE_KEYS.slice(1)) {
+          try {
+            await storage.removeItem(key);
+          } catch {
+            remaining.push(key);
+          }
+        }
+        if (remaining.length > 0) throw new ClearDataError(remaining);
       }),
   };
 }

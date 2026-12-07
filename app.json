@@ -34,7 +34,8 @@
           "color": "#8B5CF6",
           "enableRemoteNotifications": false
         }
-      ]
+      ],
+      "expo-sharing"
     ],
     "experiments": {
       "typedRoutes": true

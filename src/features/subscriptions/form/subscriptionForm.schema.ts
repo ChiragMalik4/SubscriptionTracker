@@ -31,7 +31,7 @@ export type SubscriptionFormValues = {
 export type SubscriptionFormField = keyof SubscriptionFormValues;
 export type SubscriptionFormErrors = Partial<Record<SubscriptionFormField, string>>;
 
-/** Rupees as typed → paise; must be a valid amount above ₹0. Shared by the payment forms. */
+/** Amount as typed → minor units; must be a valid amount above 0. Shared by the payment forms. */
 export const moneyAmountSchema = z
   .string()
   .trim()
@@ -43,7 +43,7 @@ export const moneyAmountSchema = z
       return z.NEVER;
     }
     if (paise === 0) {
-      ctx.addIssue({ code: 'custom', message: 'Amount must be more than ₹0' });
+      ctx.addIssue({ code: 'custom', message: 'Amount must be more than 0' });
       return z.NEVER;
     }
     return paise;

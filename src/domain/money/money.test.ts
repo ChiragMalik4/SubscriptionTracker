@@ -1,4 +1,46 @@
-import { formatMoney, formatMoneyInput, parseMoneyInput } from './money';
+import {
+  CURRENCY_LOCALES,
+  currencySymbol,
+  formatMoney,
+  formatMoneyInput,
+  isCurrencyCode,
+  parseMoneyInput,
+  SUPPORTED_CURRENCIES,
+} from './money';
+
+describe('supported currencies', () => {
+  it('all use 2 minor-unit digits, so stored amounts mean the same in every currency', () => {
+    for (const currency of SUPPORTED_CURRENCIES) {
+      const formatter = new Intl.NumberFormat(CURRENCY_LOCALES[currency], {
+        style: 'currency',
+        currency,
+      });
+      expect(formatter.resolvedOptions().maximumFractionDigits).toBe(2);
+    }
+  });
+
+  it('formats each currency with its own grouping and symbol', () => {
+    expect(formatMoney(10000000, 'USD', CURRENCY_LOCALES.USD)).toBe('$100,000.00');
+    expect(formatMoney(149900, 'EUR', CURRENCY_LOCALES.EUR)).toBe('€1,499.00');
+    expect(formatMoney(149900, 'GBP', CURRENCY_LOCALES.GBP)).toBe('£1,499.00');
+  });
+
+  it('gives each currency a symbol', () => {
+    expect(currencySymbol('INR')).toBe('₹');
+    expect(currencySymbol('USD')).toBe('$');
+    expect(currencySymbol('EUR')).toBe('€');
+    expect(currencySymbol('GBP')).toBe('£');
+    for (const currency of SUPPORTED_CURRENCIES) {
+      expect(currencySymbol(currency).length).toBeGreaterThan(0);
+    }
+  });
+
+  it('recognises supported codes only', () => {
+    expect(isCurrencyCode('USD')).toBe(true);
+    expect(isCurrencyCode('JPY')).toBe(false);
+    expect(isCurrencyCode(1)).toBe(false);
+  });
+});
 
 describe('formatMoney', () => {
   it('formats paise as rupees', () => {
@@ -32,7 +74,12 @@ describe('parseMoneyInput', () => {
     [' 12 ', 1200],
     ['12.', 1200],
     ['0', 0],
-  ])('%p → %i paise', (text, expected) => {
+    ['$12.50', 1250],
+    ['€ 9', 900],
+    ['£1,000', 100000],
+    ['AED 20', 2000],
+    ['usd 3', 300],
+  ])('%p → %i minor units', (text, expected) => {
     expect(parseMoneyInput(text)).toBe(expected);
   });
 

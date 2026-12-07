@@ -10,6 +10,9 @@ import { SubscriptionFormScreen } from './SubscriptionFormScreen';
 const HEADER_HEIGHT = 100;
 const mockHook: { current: ReturnType<typeof useScrollIntoViewOnFocus> | null } = { current: null };
 
+jest.mock('@react-native-async-storage/async-storage', () =>
+  jest.requireActual('@react-native-async-storage/async-storage/jest/async-storage-mock'),
+);
 jest.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 100 }));
 jest.mock('@react-native-community/datetimepicker', () => ({
   __esModule: true,

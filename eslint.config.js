@@ -15,6 +15,13 @@ const NOTIFICATION_PACKAGES = {
   message: 'Use the notifications layer (src/notifications/) instead of expo-notifications.',
 };
 
+// Device files, the document picker and the share sheet are reachable only through the backup
+// files adapter (src/features/settings/backupFiles.ts).
+const FILE_PACKAGES = {
+  group: ['expo-file-system', 'expo-file-system/*', 'expo-document-picker', 'expo-sharing'],
+  message: 'Use the backup files adapter (features/settings/backupFiles.ts) for device files.',
+};
+
 const UI_LAYERS = ['@/app/*', '@/features/*', '@/components/*', '@/theme/*', '@/theme'];
 
 module.exports = defineConfig([
@@ -31,7 +38,10 @@ module.exports = defineConfig([
     // UI and routes never touch storage: UI → hook → store → repository → storage adapter.
     files: ['src/**/*.{ts,tsx}'],
     rules: {
-      'no-restricted-imports': ['error', { patterns: [STORAGE_PACKAGES, NOTIFICATION_PACKAGES] }],
+      'no-restricted-imports': [
+        'error',
+        { patterns: [STORAGE_PACKAGES, NOTIFICATION_PACKAGES, FILE_PACKAGES] },
+      ],
     },
   },
   {
@@ -53,6 +63,7 @@ module.exports = defineConfig([
             },
             STORAGE_PACKAGES,
             NOTIFICATION_PACKAGES,
+            FILE_PACKAGES,
           ],
         },
       ],
@@ -72,6 +83,7 @@ module.exports = defineConfig([
             },
             STORAGE_PACKAGES,
             NOTIFICATION_PACKAGES,
+            FILE_PACKAGES,
           ],
         },
       ],
@@ -91,6 +103,7 @@ module.exports = defineConfig([
             },
             STORAGE_PACKAGES,
             NOTIFICATION_PACKAGES,
+            FILE_PACKAGES,
           ],
         },
       ],
@@ -111,6 +124,7 @@ module.exports = defineConfig([
             },
             STORAGE_PACKAGES,
             NOTIFICATION_PACKAGES,
+            FILE_PACKAGES,
           ],
         },
       ],
@@ -129,6 +143,7 @@ module.exports = defineConfig([
               message: 'data/ must not import from UI, state or notifications layers.',
             },
             NOTIFICATION_PACKAGES,
+            FILE_PACKAGES,
           ],
         },
       ],
@@ -148,9 +163,17 @@ module.exports = defineConfig([
               message: 'notifications/ must not import from UI layers.',
             },
             STORAGE_PACKAGES,
+            FILE_PACKAGES,
           ],
         },
       ],
+    },
+  },
+  {
+    // The backup files adapter: the only module allowed to use the file packages.
+    files: ['src/features/settings/backupFiles.ts'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [STORAGE_PACKAGES, NOTIFICATION_PACKAGES] }],
     },
   },
   // Must be last: disables stylistic rules that conflict with Prettier.

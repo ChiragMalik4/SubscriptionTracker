@@ -8,6 +8,7 @@ import { toNavigationTheme } from '@/components/navigation/navigationTheme';
 import { configureNotificationHandler } from '@/notifications/notificationSetup';
 import { useReminderResponses } from '@/notifications/useReminderResponses';
 import { useReminderSync } from '@/notifications/useReminderSync';
+import { settingsStore, useHydrateSettings, useSettingsStore } from '@/store/useSettingsStore';
 import { useHydrateSubscriptions } from '@/store/useSubscriptionStore';
 import { ThemeProvider, useTheme } from '@/theme';
 import { appFonts } from '@/theme/fonts';
@@ -72,18 +73,32 @@ function RootNavigator() {
 
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts(appFonts);
-  // Start reading saved subscriptions while fonts load.
+  // Start reading saved settings and subscriptions while fonts load.
+  useHydrateSettings();
   useHydrateSubscriptions();
+  const settingsStatus = useSettingsStore((s) => s.status);
+  const themePreference = useSettingsStore((s) => s.settings.theme);
   // Keep scheduled payment reminders in step with the data, including after restarts.
   useReminderSync();
 
-  // Hold the first frame until Inter is ready; on failure fall back to the system font.
-  if (!fontsLoaded && !fontError) {
+  // Hold the first frame until Inter is ready (on failure fall back to the system font) and the
+  // saved settings are read, so the first frame already uses the saved theme.
+  const settingsRead = settingsStatus === 'ready' || settingsStatus === 'error';
+  if ((!fontsLoaded && !fontError) || !settingsRead) {
     return null;
   }
 
   return (
-    <ThemeProvider fontsLoaded={fontsLoaded}>
+    <ThemeProvider
+      fontsLoaded={fontsLoaded}
+      preference={themePreference}
+      onPreferenceChange={(theme) => {
+        settingsStore
+          .getState()
+          .update({ theme })
+          .catch((error: unknown) => console.warn('Could not save the theme', error));
+      }}
+    >
       <RootNavigator />
     </ThemeProvider>
   );

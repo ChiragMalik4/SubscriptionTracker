@@ -1,6 +1,8 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 
+import { type Dataset } from '@/data/subscriptions/dataset';
 import {
+  type ExportSnapshot,
   type LoadIssue,
   type SubscriptionRepository,
 } from '@/data/subscriptions/subscriptionRepository';
@@ -40,6 +42,15 @@ export type SubscriptionState = {
   removeSubscription(id: string): Promise<void>;
   recordPayment(subscriptionId: string, draft: PaymentDraft): Promise<Payment>;
   removePayment(id: string): Promise<void>;
+  /** What a backup of the stored data contains, and what it leaves out. */
+  exportSnapshot(): Promise<ExportSnapshot>;
+  /**
+   * Replaces all data (import). On failure the store is reloaded from storage, so memory always
+   * matches what is stored.
+   */
+  replaceAll(dataset: Dataset): Promise<void>;
+  /** Deletes all stored data and recovery copies; on failure reloads what is left. */
+  clearAll(): Promise<void>;
   clearError(): void;
 };
 
@@ -56,7 +67,7 @@ function messageOf(error: unknown): string {
 export function createSubscriptionStore(repository: SubscriptionRepository): SubscriptionStore {
   let pendingHydration: Promise<void> | null = null;
 
-  return createStore<SubscriptionState>()((set) => {
+  return createStore<SubscriptionState>()((set, get) => {
     async function mutate<T>(action: () => Promise<T>, apply: (result: T) => void): Promise<T> {
       try {
         const result = await action();
@@ -67,6 +78,12 @@ export function createSubscriptionStore(repository: SubscriptionRepository): Sub
         set({ error: messageOf(error) });
         throw error;
       }
+    }
+
+    /** Re-reads storage after a failed bulk change (memory must match what is stored). */
+    async function reload(): Promise<void> {
+      pendingHydration = null;
+      await get().hydrate();
     }
 
     return {
@@ -139,6 +156,30 @@ export function createSubscriptionStore(repository: SubscriptionRepository): Sub
           () => repository.removePayment(id),
           () => set((state) => ({ payments: state.payments.filter((p) => p.id !== id) })),
         ),
+
+      exportSnapshot: () => repository.exportSnapshot(),
+
+      replaceAll: async (dataset) => {
+        try {
+          const saved = await repository.replaceAll(dataset);
+          set({ ...saved, loadIssues: [], status: 'ready', error: null });
+        } catch (error) {
+          await reload();
+          set({ error: messageOf(error) });
+          throw error;
+        }
+      },
+
+      clearAll: async () => {
+        try {
+          await repository.clearAll();
+          set({ subscriptions: [], payments: [], loadIssues: [], status: 'ready', error: null });
+        } catch (error) {
+          await reload();
+          set({ error: messageOf(error) });
+          throw error;
+        }
+      },
 
       clearError: () => set({ error: null }),
     };

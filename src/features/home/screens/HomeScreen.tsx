@@ -14,6 +14,7 @@ import {
   Text,
 } from '@/components/ui';
 import { displayDate, displayPeriod, money, monthLabel, relativeDays } from '@/lib/format';
+import { useCurrency } from '@/store/useSettingsStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
@@ -24,6 +25,7 @@ import { useDashboard } from '../hooks/useDashboard';
 
 export function HomeScreen() {
   const router = useRouter();
+  const currency = useCurrency();
   const styles = useThemedStyles(createStyles);
   const greeting = getGreeting(new Date().getHours());
 
@@ -69,10 +71,10 @@ export function HomeScreen() {
             Your monthly spend
           </Text>
           <Text variant="display" tabular numberOfLines={1} adjustsFontSizeToFit>
-            {money(dashboard.monthlySpend)}
+            {money(dashboard.monthlySpend, currency)}
           </Text>
           <Text variant="caption" tone="secondary">
-            {`${money(dashboard.yearlySpend)} a year, averaged across billing cycles`}
+            {`${money(dashboard.yearlySpend, currency)} a year, averaged across billing cycles`}
           </Text>
 
           {/* Recorded successful payments — a different measure from the average above. */}
@@ -82,7 +84,7 @@ export function HomeScreen() {
                 {`Paid in ${monthLabel(thisMonth.start)} so far`}
               </Text>
               <Text variant="h3" tabular>
-                {money(thisMonth.amount)}
+                {money(thisMonth.amount, currency)}
               </Text>
               {change !== null ? (
                 <ChangeBadge change={change} comparedWith="the same days last month" />
@@ -90,7 +92,7 @@ export function HomeScreen() {
             </View>
             <Text variant="caption" tone="secondary">
               {change !== null
-                ? `Successful payments vs ${money(lastMonth.amount)} paid ${comparedSpan}`
+                ? `Successful payments vs ${money(lastMonth.amount, currency)} paid ${comparedSpan}`
                 : `No payments ${comparedSpan} to compare with`}
             </Text>
           </View>
@@ -112,7 +114,7 @@ export function HomeScreen() {
           <StatCard
             icon="wallet-outline"
             label="Monthly spend"
-            value={money(dashboard.monthlySpend)}
+            value={money(dashboard.monthlySpend, currency)}
           />
         </View>
 
@@ -137,7 +139,7 @@ export function HomeScreen() {
                   }
                   trailing={
                     <Text variant="h3" tabular>
-                      {money(subscription.amount)}
+                      {money(subscription.amount, currency)}
                     </Text>
                   }
                   onPress={() =>

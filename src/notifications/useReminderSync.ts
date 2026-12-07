@@ -1,27 +1,30 @@
 import { useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 
+import { APP_CONFIG } from '@/config/app.config';
+import { reminderTiming } from '@/domain/settings/settings';
 import { useToday } from '@/lib/hooks/useToday';
+import { useSettingsStore } from '@/store/useSettingsStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 
+import { reminderSync } from './appReminders';
 import { setUpReminderChannel } from './notificationSetup';
 import { reminderPermissionStore, useReminderPermission } from './reminderPermission';
 import { buildReminderRequests } from './reminderRequests';
-import { expoReminderScheduler } from './reminderScheduler';
-import { createReminderSync } from './syncReminders';
-
-const reminderSync = createReminderSync(expoReminderScheduler);
 
 const warn = (message: string) => (error: unknown) => console.warn(message, error);
 
 /**
- * Keeps scheduled reminders in step with the saved subscriptions and payments (call once, from the
- * root layout). Reconciles whenever the data, the date, the permission or the app's foreground state
- * changes — including after restarts. Without permission our reminders are cleared; before the data
- * has loaded (or when loading failed) the existing schedule is left untouched.
+ * Keeps scheduled reminders in step with the saved subscriptions, payments and reminder setting
+ * (call once, from the root layout). Reconciles whenever the data, the lead time, the date, the
+ * permission or the app's foreground state changes — including after restarts. Without permission,
+ * or with reminders turned off, our reminders are cleared; before the data and the settings have
+ * loaded (or when loading either failed) the existing schedule is left untouched.
  */
 export function useReminderSync(): void {
   const status = useSubscriptionStore((s) => s.status);
+  const settingsStatus = useSettingsStore((s) => s.status);
+  const daysBefore = useSettingsStore((s) => s.settings.reminderDaysBefore);
   const subscriptions = useSubscriptionStore((s) => s.subscriptions);
   const payments = useSubscriptionStore((s) => s.payments);
   const { permission } = useReminderPermission();
@@ -45,9 +48,12 @@ export function useReminderSync(): void {
   }, []);
 
   useEffect(() => {
-    if (status !== 'ready' || permission === 'unknown') return;
+    if (status !== 'ready' || settingsStatus !== 'ready' || permission === 'unknown') return;
+    const timing = reminderTiming(daysBefore, APP_CONFIG.reminderMinutesOfDay);
     const requests =
-      permission === 'granted' ? buildReminderRequests(subscriptions, payments, new Date()) : [];
+      permission === 'granted'
+        ? buildReminderRequests(subscriptions, payments, timing, new Date())
+        : [];
     reminderSync.sync(requests).catch(warn('Could not update payment reminders'));
-  }, [status, subscriptions, payments, permission, today, foregrounds]);
+  }, [status, settingsStatus, daysBefore, subscriptions, payments, permission, today, foregrounds]);
 }

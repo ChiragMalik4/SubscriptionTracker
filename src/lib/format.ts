@@ -1,11 +1,17 @@
 import { APP_CONFIG } from '@/config/app.config';
 import { formatIsoDate, formatIsoMonth, type IsoDate } from '@/domain/date/isoDate';
-import { formatMoney, type MinorUnits } from '@/domain/money/money';
+import {
+  CURRENCY_LOCALES,
+  type CurrencyCode,
+  formatMoney,
+  type MinorUnits,
+} from '@/domain/money/money';
 
-/** Display helpers bound to the app currency and locale. Shared by every feature. */
+/** Display helpers bound to the app locale. Shared by every feature. */
 
-export const money = (amount: MinorUnits) =>
-  formatMoney(amount, APP_CONFIG.currency, APP_CONFIG.locale);
+/** An amount in the chosen display currency, grouped the way that currency is usually written. */
+export const money = (amount: MinorUnits, currency: CurrencyCode) =>
+  formatMoney(amount, currency, CURRENCY_LOCALES[currency]);
 
 /** "7 Apr 2026". */
 export const displayDate = (date: IsoDate) => formatIsoDate(date, APP_CONFIG.locale);

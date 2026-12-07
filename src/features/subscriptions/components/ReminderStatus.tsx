@@ -5,11 +5,13 @@ import { Button, Card, Text } from '@/components/ui';
 import { APP_CONFIG } from '@/config/app.config';
 import { type Payment } from '@/domain/payment/payment.types';
 import { reminderFor, type ReminderTiming } from '@/domain/reminder/reminders';
+import { reminderTiming } from '@/domain/settings/settings';
 import { type Subscription } from '@/domain/subscription/subscription.types';
 import { displayDate, timeOfDay } from '@/lib/format';
 import { useToday } from '@/lib/hooks/useToday';
 import { useReminderPermission } from '@/notifications/reminderPermission';
 import { toReminderMoment } from '@/notifications/reminderRequests';
+import { useSettingsStore } from '@/store/useSettingsStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
 /** "1 day before each payment, at 9:00 am". */
@@ -18,7 +20,6 @@ function describeTiming({ daysBefore, minutesOfDay }: ReminderTiming): string {
   if (daysBefore === 0) return `on the due date at ${time}`;
   return `${daysBefore} ${daysBefore === 1 ? 'day' : 'days'} before each payment, at ${time}`;
 }
-const TIMING = describeTiming(APP_CONFIG.reminders);
 
 /** Reminder state for an active subscription: when it will be reminded, or how to turn reminders on. */
 export function ReminderStatus({
@@ -31,6 +32,8 @@ export function ReminderStatus({
   const styles = useThemedStyles(createStyles);
   const today = useToday();
   const { permission, refresh, request } = useReminderPermission();
+  const daysBefore = useSettingsStore((s) => s.settings.reminderDaysBefore);
+  const timing = reminderTiming(daysBefore, APP_CONFIG.reminderMinutesOfDay);
 
   useEffect(() => {
     if (permission === 'unknown') {
@@ -38,7 +41,21 @@ export function ReminderStatus({
     }
   }, [permission, refresh]);
 
-  if (subscription.status !== 'active' || permission === 'unknown') return null;
+  if (subscription.status !== 'active') return null;
+
+  if (timing === null) {
+    return (
+      <Card style={styles.card}>
+        <Text variant="body">Payment reminders are turned off</Text>
+        <Text variant="bodySmall" tone="secondary">
+          Turn them on in Settings to get a notification before payments are due.
+        </Text>
+      </Card>
+    );
+  }
+
+  if (permission === 'unknown') return null;
+  const described = describeTiming(timing);
 
   const turnOn = async () => {
     try {
@@ -54,7 +71,7 @@ export function ReminderStatus({
   if (permission === 'granted') {
     // `today` (re-read at midnight and on foreground) with the current time of day.
     const now = { ...toReminderMoment(new Date()), date: today };
-    const reminder = reminderFor(subscription, payments, APP_CONFIG.reminders, now);
+    const reminder = reminderFor(subscription, payments, timing, now);
     return (
       <Card style={styles.card}>
         <Text variant="body">
@@ -64,8 +81,8 @@ export function ReminderStatus({
         </Text>
         <Text variant="bodySmall" tone="secondary">
           {reminder
-            ? `Sent ${TIMING}.`
-            : `Reminders are sent ${TIMING}, only for payments that aren’t overdue.`}
+            ? `Sent ${described}.`
+            : `Reminders are sent ${described}, only for payments that aren’t overdue.`}
         </Text>
       </Card>
     );
@@ -78,7 +95,7 @@ export function ReminderStatus({
       <Text variant="bodySmall" tone="secondary">
         {blocked
           ? 'Allow notifications for SubTrack in system settings to get payment reminders.'
-          : `Get a notification ${TIMING}.`}
+          : `Get a notification ${described}.`}
       </Text>
       <Button
         label={blocked ? 'Open settings' : 'Turn on reminders'}

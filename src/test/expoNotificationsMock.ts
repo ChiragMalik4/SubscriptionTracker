@@ -40,6 +40,8 @@ const permission = (
 
 let nextId = 1;
 let scheduled: Request[] = [];
+/** Delivered notifications still shown in the notification tray. */
+let presented: { date: number; request: Request }[] = [];
 let current: Permissions = permission('granted');
 let afterRequest: Permissions = permission('granted');
 let lastResponse: Response | null = null;
@@ -62,6 +64,10 @@ export const scheduleNotificationAsync = jest.fn(
 export const getAllScheduledNotificationsAsync = jest.fn(async () => scheduled.map((r) => r));
 export const cancelScheduledNotificationAsync = jest.fn(async (identifier: string) => {
   scheduled = scheduled.filter((r) => r.identifier !== identifier);
+});
+export const getPresentedNotificationsAsync = jest.fn(async () => presented.map((n) => n));
+export const dismissNotificationAsync = jest.fn(async (identifier: string) => {
+  presented = presented.filter((n) => n.request.identifier !== identifier);
 });
 export const getLastNotificationResponse = jest.fn(() => lastResponse);
 export const clearLastNotificationResponse = jest.fn(() => {
@@ -87,6 +93,7 @@ export const notificationsMock = {
   reset() {
     nextId = 1;
     scheduled = [];
+    presented = [];
     current = permission('granted');
     afterRequest = permission('granted');
     lastResponse = null;
@@ -108,6 +115,13 @@ export const notificationsMock = {
   addScheduled(content: Content, trigger: unknown = null) {
     const identifier = `native-${nextId++}`;
     scheduled.push({ identifier, content, trigger });
+    return identifier;
+  },
+  presented: () => presented.map((n) => n.request),
+  /** Simulates a delivered notification still shown in the tray. */
+  addPresented(content: Content) {
+    const identifier = `presented-${nextId++}`;
+    presented.push({ date: 0, request: { identifier, content, trigger: null } });
     return identifier;
   },
   /** The app was opened by tapping a notification carrying `data`. */

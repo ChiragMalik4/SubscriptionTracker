@@ -4,7 +4,7 @@ import {
   BILLING_CYCLES,
   type BillingCycle,
 } from '@/domain/billing/billing';
-import { type MinorUnits } from '@/domain/money/money';
+import { type CurrencyCode, type MinorUnits } from '@/domain/money/money';
 import {
   CATEGORY_LABELS,
   SUBSCRIPTION_CATEGORIES,
@@ -14,8 +14,8 @@ import { money } from '@/lib/format';
 
 /** Subscription-specific labels and choice lists. Generic formatters live in `@/lib/format`. */
 
-export const pricePerCycle = (amount: MinorUnits, cycle: BillingCycle) =>
-  `${money(amount)} / ${BILLING_CYCLE_UNITS[cycle]}`;
+export const pricePerCycle = (amount: MinorUnits, cycle: BillingCycle, currency: CurrencyCode) =>
+  `${money(amount, currency)} / ${BILLING_CYCLE_UNITS[cycle]}`;
 
 export const BILLING_CYCLE_CHOICES = BILLING_CYCLES.map((value) => ({
   value,

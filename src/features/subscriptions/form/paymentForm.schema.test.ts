@@ -34,7 +34,7 @@ describe('validateInitialPaymentForm', () => {
       success: false,
       errors: {
         paidOn: 'A payment date can’t be in the future',
-        amount: 'Amount must be more than ₹0',
+        amount: 'Amount must be more than 0',
       },
     });
   });

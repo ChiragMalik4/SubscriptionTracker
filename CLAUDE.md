@@ -54,6 +54,8 @@ Rules (domain/data/store/lib boundaries and storage access are enforced by ESLin
   Only `src/data/storage/` may import `@react-native-async-storage/*`.
 - Only `src/notifications/` may import `expo-notifications`; domain, data, lib and store never import the notifications
   layer.
+- Only `src/features/settings/backupFiles.ts` may import `expo-file-system`, `expo-document-picker` and
+  `expo-sharing` (lint-enforced); flows that span stores (`store/dataManagement.ts`) get file text from it.
 - Non-route code never lives in `src/app/`.
 
 ### Current structure
@@ -71,15 +73,20 @@ src/
 │   │                       # EmptyState, LoadingState, ... (barrel: index.ts)
 │   └── navigation/         # TabBar (custom bottom tab bar)
 ├── config/
-│   └── app.config.ts       # Currency (INR) and locale (en-IN) defaults
-├── lib/                    # format.ts (money, displayDate, displayPeriod, monthLabel, relativeDays), hooks/useToday
+│   └── app.config.ts       # APP_CONFIG (date locale en-IN, reminder time 9:00) + DEFAULT_SETTINGS
+├── lib/                    # format.ts (money(amount, currency), displayDate, displayPeriod, monthLabel, relativeDays,
+│                           # timeOfDay), hooks/useToday
 ├── data/
 │   ├── storage/            # KeyValueStorage interface, AsyncStorage + in-memory adapters
 │   ├── persistence/        # migrate(): versioned-data migration runner
 │   ├── payments/           # Payment record Zod schema
-│   └── subscriptions/      # Zod schema, migrations, repository (subscriptions + payments, recovery, write queue)
+│   ├── subscriptions/      # Zod schema, migrations, repository (subscriptions + payments, recovery, write queue,
+│   │                       # export snapshot, replace all, clear all), dataset.ts (strict whole-dataset check)
+│   ├── settings/           # Settings schema (per-field) + repository (recovery, newer-version protection)
+│   └── backup/             # Backup file format: serializeBackup / parseBackup (all-or-nothing validation)
 ├── domain/
-│   ├── money/              # Minor-unit money type + formatting
+│   ├── money/              # Minor-unit money type, supported currencies, formatting, symbols, input parsing
+│   ├── settings/           # AppSettings (currency, theme, reminder lead time), reminderTiming
 │   ├── date/               # IsoDate (YYYY-MM-DD) arithmetic: addDays/addMonths (month-end clamping), ...
 │   ├── billing/            # Billing cycles, billing dates from an anchor, cost normalisation
 │   ├── subscription/       # Subscription types, statuses, categories, schedule-based spending maths
@@ -91,11 +98,14 @@ src/
 │   │                       # subscriptionList.ts (search/filter/sort view model)
 │   ├── home/               # screens/, components/ (StatCard), hooks/useDashboard, dashboard.ts (view model)
 │   ├── insights/           # screens/, hooks/useInsights, insights.ts (ranges + view model)
-│   └── settings/           # screens/
+│   └── settings/           # screens/, components/ (Appearance, Currency, Reminder rows, SettingChoices, notice),
+│                           # hooks/ (useSaveSettings, useDataManagement), backupFiles.ts (file/picker/share adapter)
 ├── notifications/          # reminderRequests (text, data, signature), reminderScheduler (expo adapter),
-│                           # syncReminders, reminderPermission (store), notificationSetup (channel, handler),
+│                           # syncReminders, appReminders (shared sync + clearReminderNotifications),
+│                           # reminderPermission (store), notificationSetup (channel, handler),
 │                           # useReminderSync, useReminderResponses
-├── store/                  # subscriptionStore (factory, testable) + useSubscriptionStore (app instance)
+├── store/                  # subscriptionStore / settingsStore (factories, testable) + useSubscriptionStore /
+│                           # useSettingsStore (app instances), dataManagement (export, import, clear all)
 ├── test/                   # Test-only: fixtures, renderWithProviders, expoNotificationsMock
 └── theme/                  # colors, spacing, shape (radius/elevation), typography, fonts, ThemeProvider
 ```
@@ -108,7 +118,9 @@ Planned additions: `components/form/`.
 - Never hard-code colours, sizes or font styles in features: use `useTheme()` / `useThemedStyles(createStyles)`
   with `createStyles` defined at module scope, and the `Text` variants (`display`, `h1`–`h3`, `body`, `bodySmall`, `caption`).
 - Icons: Ionicons only, through `<Icon>`; outline glyphs, filled for the selected tab.
-- Appearance preference (System/Light/Dark) lives in `ThemeProvider` memory until Settings persistence (Phase 7).
+- Appearance preference (System/Light/Dark) is the saved `theme` setting: the root layout passes it to
+  `ThemeProvider` (controlled `preference`); without that prop (tests) the provider keeps it in local state.
+  Settings rows change it through the settings store, not `setPreference`.
 - Trend pills use `ChangeBadge` (a fall is good for spending → success tone). Charts are the View-based
   `BarChart`/`ProgressBar`: no chart library.
 - Tab screens use `<Screen>` defaults; stack screens (native header) use `edges={['left','right','bottom']}`,
@@ -140,7 +152,12 @@ Planned additions: `components/form/`.
 ## Domain decisions
 
 - **Money** is an integer in minor units (paise): `149900` = ₹1,499.00. Never use floats for money. Format with `formatMoney()` from `@/domain/money/money`.
-- **Currency**: single app-wide currency, INR, locale `en-IN` (Indian digit grouping, e.g. ₹1,00,000.00). Read from `APP_CONFIG`, never hard-code. Multi-currency is out of scope until FX is designed.
+- **Currency**: one app-wide **display** currency, a setting (`SUPPORTED_CURRENCIES`: INR, USD, EUR, GBP, AUD, CAD,
+  SGD, AED; default INR). All use 2 minor-unit digits. Changing it only changes formatting — stored amounts are never
+  converted (Settings says "Amounts aren’t converted."). Money is formatted in the currency's own locale
+  (`CURRENCY_LOCALES`: ₹1,00,000.00, $100,000.00); read it with `useCurrency()` and pass it to `money(amount,
+currency)` / `currencySymbol` — never hard-code a symbol. Dates stay `en-IN` (`APP_CONFIG.locale`). Per-record
+  currencies and FX are out of scope.
 - **Dates**: calendar dates are ISO `YYYY-MM-DD` strings (`IsoDate`, `@/domain/date/isoDate`), with arithmetic on
   UTC calendar days so time zones/DST never shift them. `createdAt`/`updatedAt` are ISO timestamps (audit only).
   Domain functions take "today" as a parameter; only callers read the clock (`toIsoDate(new Date())`).
@@ -186,9 +203,10 @@ Planned additions: `components/form/`.
 - **Corrupt data is never silently destroyed**: an unreadable blob or invalid records are copied to
   `subtrack/subscriptions/backup` and reported as `loadIssues`; valid records are kept. Data from a newer app
   version (`UnsupportedDataVersionError`) is neither read nor overwritten.
-- **Form input**: amounts are typed in rupees and converted with `parseMoneyInput` (string maths, no floats;
-  accepts `1,499.50` / `₹649`, max 2 decimals) and shown for editing with `formatMoneyInput`. The form requires
-  an amount above ₹0 (persistence allows 0). Form validation lives in
+- **Form input**: amounts are typed in major units and converted with `parseMoneyInput` (string maths, no floats;
+  accepts `1,499.50` / `₹649` / `$12` / `AED 20` — any supported symbol or code, max 2 decimals) and shown for editing
+  with `formatMoneyInput`. Amount fields show the display currency's symbol. The form requires an amount above 0
+  ("Amount must be more than 0"; persistence allows 0). Form validation lives in
   `features/subscriptions/form/subscriptionForm.schema.ts`; the persisted-record schema stays in `data/`.
   Shared limits (`SUBSCRIPTION_NAME_MAX_LENGTH`, `SUBSCRIPTION_NOTES_MAX_LENGTH`) live in the domain.
 - **Notes**: forms always submit `notes` as a string; an empty string clears stored notes.
@@ -212,7 +230,7 @@ Planned additions: `components/form/`.
   dates) and price changes aren't recorded themselves; payments carry the amounts that matter for spending.
 - **Subscription list** (`features/subscriptions/subscriptionList.ts`, `buildSubscriptionList`): a `ListQuery`
   (`search`, `status`, `category`, `sort`) held in `SubscriptionsScreen` local state — not in the store and not
-  persisted (a saved sort preference belongs to Phase 7) — and applied in one `useMemo`. Search matches the name only,
+  persisted (a saved sort preference is not implemented yet) — and applied in one `useMemo`. Search matches the name only,
   as a substring ignoring case, accents and extra whitespace (`normalizeSearchText`). Status and category are
   single-select. Sorts have a fixed direction: **Next payment** (default) — soonest `nextDueDate` first, so overdue
   leads; rows without one (cancelled subscriptions) go last; **Name** A–Z (`Intl.Collator`, base sensitivity, numeric);
@@ -225,18 +243,20 @@ Planned additions: `components/form/`.
   summary with Reset. No matches → `EmptyState` "No matching subscriptions" with `noResultsMessage` and "Clear
   filters" (resets search, status and category; keeps the sort).
 - **Reminders** (local notifications only — no push, no backend): one reminder per **active** subscription for
-  its `nextDueDate`, `APP_CONFIG.reminders` = 1 day before at 9:00 local time (user-configurable in Phase 7).
+  its `nextDueDate`, at the `reminderDaysBefore` setting (Off, on the due date, 1, 3 or 7 days before; default 1) and
+  `APP_CONFIG.reminderMinutesOfDay` (9:00 local, fixed). Off (`null`) plans nothing, so the sync clears ours.
   `reminderFor` skips cancelled subscriptions (no next due), **overdue** payments, and reminders whose time is not
   after now; `planReminders` keeps the **50 soonest** (iOS allows 64 pending). Text never includes the amount
   (lock screen): "Netflix renews tomorrow" / "Payment due 7 Jan 2026. Tap to view or record it."
   **Sync, not hooks into mutations**: `useReminderSync()` (root layout) rebuilds the plan from store state and
-  `reconcileReminders` makes the OS schedule match it whenever subscriptions, payments, the date, the permission or the
-  foreground state change — so edits, payments, cancel, delete and restarts are all covered, and a second run is a
+  `reconcileReminders` makes the OS schedule match it whenever subscriptions, payments, the lead time, the date, the
+  permission or the foreground state change — so edits, payments, cancel, delete and restarts are all covered, and a second run is a
   no-op. Our notifications carry `content.data = { kind: 'payment-reminder', subscriptionId, signature }` (signature =
   due date, fire time and text); matching is by `subscriptionId + signature`, stale and duplicate ones are cancelled by
   the **native id** that `scheduleNotificationAsync` returned (custom identifiers are never relied on), and other
-  notifications are never touched. Runs are serialised; queued plans collapse into the latest. Before data loads or
-  when loading failed the schedule is left alone; without permission our reminders are cleared. Android
+  notifications are never touched. Runs are serialised (one shared `reminderSync` in `appReminders.ts`); queued plans
+  collapse into the latest. Before the data **and the settings** load, or when loading either failed, the schedule is
+  left alone; without permission our reminders are cleared. Android
   re-registers scheduled notifications after reboot (library); a force-stop clears them until the next launch,
   when the sync restores them. Delivery is best-effort (no exact-alarm permission), so Doze can delay it.
 - **Notification permission**: `reminderPermissionStore` maps the OS state to `granted | undetermined | denied |
@@ -246,12 +266,58 @@ blocked` (provisional iOS counts as granted), re-read on start and on foreground
   `payment-reminders` (importance DEFAULT — fixed once created) is created before any prompt (Android 13+ shows none
   without a channel). Tapping a reminder pushes `/subscription/[id]` over the tabs (`useReminderResponses`, cold start
   via `getLastNotificationResponse`, each response handled once).
-- **Hydration**: `useHydrateSubscriptions()` in the root layout loads saved subscriptions and payments once at
-  startup.
+- **Hydration**: `useHydrateSettings()` and `useHydrateSubscriptions()` in the root layout load saved settings,
+  subscriptions and payments once at startup; the first frame waits for fonts and settings (so the saved theme
+  applies immediately).
+- **Settings** (`domain/settings`, `data/settings`, `store/settingsStore`): `{ currency, theme, reminderDaysBefore }`
+  in `{ version: 1, settings }` under `subtrack/settings`, saved pessimistically (`update` persists, then applies; updates run one at a time and are refused while
+  the stored settings aren't loaded, so defaults are never saved over them;
+  a failure keeps the old value and alerts). Fields are validated one by one: a missing/invalid field falls back to its
+  default and an unreadable blob to all defaults — the original is copied to `subtrack/settings/backup` first and the
+  issue reported (`issues`, shown in Settings). Settings from a **newer** version are never overwritten with defaults:
+  they stay in storage untouched, defaults are used in memory, `writable` is false and `save` throws
+  `SettingsReadOnlyError`. Only an explicit import or clear replaces them (import first copies them to
+  `subtrack/settings/backup-newer` — kept apart from the damaged-settings copy, so neither overwrites the other;
+  healthy settings get no copy, as the import's undo restores them exactly). If storage
+  can't be read at all, status is `error` (defaults in memory, nothing written, reminders untouched).
+- **Backup file** (`data/backup/backupFile.ts`): `subtrack-backup-YYYY-MM-DD.json` =
+  `{ format: 'subtrack-backup', formatVersion: 1, exportedAt, settings: { version, settings },
+data: { version: 2, subscriptions, payments } }`. `parseBackup` refuses files over 5 MB, non-JSON, non-backups and
+  anything from a newer version (file, settings or data); older data versions go through the normal migrations.
+  Validation is **all or nothing** (`checkDataset`): every record strictly valid, unique ids, every payment's
+  subscription present, at most one successful payment per occurrence. One problem rejects the file. Recording-time
+  rules (`checkPayment`: on schedule, not in the future) are **not** applied — valid history breaks them after a
+  schedule edit or a clock change, and the app's own backups must always import.
+- **Export** (`prepareExport`): the data as the app shows it plus settings. Before sharing, the user is warned (and can
+  cancel) when stored data is left out: hidden payments without a subscription, damaged records, an unreadable blob,
+  settings that couldn't be read in whole or in part (defaults would be exported), and **every recovery copy on the
+  device** (`RecoveryCopy` in `data/persistence/recoveryCopy.ts`: damaged data, pre-upgrade copies, pre-import
+  snapshots, damaged settings, newer-version settings), listed by kind on every export while they exist. No message ever calls
+  the backup complete. Shared via the share sheet from a cache file (`backupFiles.ts`).
+- **Import** (`readBackup` → confirmation with the backup's counts → `importBackup`): replaces settings,
+  subscriptions and payments — no merge. The whole file is validated before anything changes. Settings are replaced
+  first (exactly undoable), then the data (`replaceAll`: re-validated, the replaced raw data saved as a pre-import
+  snapshot, one write); if the data fails, the settings are restored. **Pre-import snapshots**
+  (`data/subscriptions/importSnapshots.ts`): the 3 most recent, in 4 fixed keys
+  `subtrack/subscriptions/backup-before-import-1..4`, each `{ kind, id, sequence, takenAt, data }` (ordered by
+  `sequence`). A new snapshot goes into a free key; only when all four are taken (an earlier clean-up failed) does it replace the
+  oldest in a single write — nothing is deleted first. If it can't be written, the import stops with
+  `ImportSnapshotError` and nothing changes; if the data write then fails, the snapshot is discarded (any copy it
+  replaced is put back); only after the data is written is the oldest beyond 3 deleted (best effort, retried next
+  import). The legacy single copy `subtrack/subscriptions/backup-before-import` (early development builds) is still
+  disclosed by exports and removed only by Clear All. Either
+  everything is imported or nothing changes; a failed restore is reported explicitly. The stores reload from storage
+  after any failure.
+- **Clear all data** (`clearAllData`, after a destructive confirmation): deletes subscriptions and payments with every
+  recovery copy (`SUBSCRIPTION_STORAGE_KEYS`; if the main key can't be removed, the copies are kept), the settings and
+  both settings copies (`SETTINGS_STORAGE_KEYS`, same rule), and SubTrack's notifications (`clearReminderNotifications`: scheduled ones via the shared sync,
+  delivered ones by `content.data.kind`; others untouched — skipped and reported as not deleted if the subscriptions
+  couldn't be deleted, since their reminders still apply). Every step is attempted; success is reported only if all
+  succeeded, otherwise the failed steps are named, and stores reload so the app shows what is left.
 - **Store**: holds `subscriptions` and `payments` (`addSubscription(input, initialPayment?)`, `recordPayment`,
   `removePayment`; `removeSubscription` also drops the subscription's payments). Mutations are pessimistic (persist,
   then update state) and reject with the error also kept in `error`. Tests create isolated stores with
-  `createSubscriptionStore(repository)` + in-memory storage.
+  `createSubscriptionStore(repository)` / `createSettingsStore(repository, defaults)` + in-memory storage.
 
 ## Conventions
 
@@ -271,12 +337,15 @@ blocked` (provisional iOS counts as granted), re-read on start and on foreground
   package's official mock. Shared builders live in `src/test/`.
 - Component tests: `@testing-library/react-native` v14 (`render`/`fireEvent` are **async** — always `await`).
   Render through `renderWithProviders` (`src/test/render.tsx`). Mock `expo-router` (`useRouter`, `Stack.Screen`),
-  `@react-native-community/datetimepicker`, and AsyncStorage (official mock) per test file. Screens using the app
-  store reset it with `subscriptionStore.setState(...)` in `beforeEach`.
+  `@react-native-community/datetimepicker`, and AsyncStorage (official mock) per test file — also needed by any
+  component that reads the settings store (currency, reminders). Screens using the app stores reset them with
+  `subscriptionStore.setState(...)` / `settingsStore.setState(...)` in `beforeEach`. Settings screen tests replace
+  `../backupFiles` with a fake (`share`, `pick`); press handlers that open alerts return nothing, so `fireEvent`
+  doesn't wait on an unanswered alert.
 - Persistence across restarts: `src/store/persistence.test.ts` builds two stores over the same mocked storage.
 - `expo-notifications` is mocked for every test by `__mocks__/expo-notifications.ts` (re-exports
   `src/test/expoNotificationsMock.ts`); drive it with `notificationsMock` (`reset`, `setPermission`, `scheduled`,
-  `setLaunchResponse`, `tap`, ...). Tests that use the reminder permission reset `reminderPermissionStore`.
+  `setLaunchResponse`, `tap`, `addPresented`, `presented`, ...). Tests that use the reminder permission reset `reminderPermissionStore`.
 - Run on device: Expo Go on Android for ordinary UI work (local notifications work there too); the **development
   build** is the reference for notification testing (delivery, channel, icon, taps from a killed app, reboot).
   Phase 6 status on an Android device (EAS development build): the implementation and the notification
@@ -305,6 +374,9 @@ blocked` (provisional iOS counts as granted), re-read on start and on foreground
   eslint-plugin-import's namespace check can't follow them.
 - `expo-dev-client` (~58.0) + `eas.json` `development` profile (internal APK). App ids: `com.chiragmalik.subtrack`
   (Android package and iOS bundle identifier — permanent once published).
+- `expo-document-picker` (~58.0), `expo-file-system` (~58.0, the `File`/`Paths` API) and `expo-sharing` (~58.0,
+  config plugin in `app.json`): backup import/export, used only by `features/settings/backupFiles.ts`.
+  document-picker and sharing are native modules: the **development build must be rebuilt** to include them.
 - `zustand` (v5): state. Stores are built with `createStore` from `zustand/vanilla` and read via `useStore`.
 
 ## Roadmap
@@ -319,6 +391,7 @@ blocked` (provisional iOS counts as granted), re-read on start and on foreground
 - [x] Phase 6 — Reminders (expo-notifications, development build) — implementation and Android notification
       infrastructure verified on device; billing-reminder delivery and tap → subscription details still pending
       end-to-end device verification (see Testing)
-- [ ] Phase 7 — Settings: currency, theme, default reminder, JSON export/import, clear data
+- [ ] Phase 7 — Settings: currency, theme, default reminder, JSON export/import, clear data — implemented and
+      tested; pending verification on an Android development build (rebuilt with the new native modules)
 - [ ] Phase 8 — Polish & release prep: a11y, error boundary, icons/splash, EAS profiles
 - [ ] Phase 9 — Backend, auth, cloud sync

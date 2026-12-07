@@ -40,7 +40,7 @@ describe('validateSubscriptionForm', () => {
     ['amount', { amount: 'abc' }, 'Enter a valid amount, e.g. 649 or 649.50'],
     ['amount', { amount: '12.345' }, 'Enter a valid amount, e.g. 649 or 649.50'],
     ['amount', { amount: '-5' }, 'Enter a valid amount, e.g. 649 or 649.50'],
-    ['amount', { amount: '0.00' }, 'Amount must be more than ₹0'],
+    ['amount', { amount: '0.00' }, 'Amount must be more than 0'],
     ['anchorDate', { anchorDate: '2026-02-30' }, 'Choose a valid date'],
     ['notes', { notes: 'x'.repeat(501) }, 'Use 500 characters or fewer'],
   ] as const)('reports %s: %p', (field, overrides, message) => {

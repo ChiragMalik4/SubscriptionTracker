@@ -1,13 +1,18 @@
-import { type CurrencyCode } from '@/domain/money/money';
-import { type ReminderTiming } from '@/domain/reminder/reminders';
+import { type AppSettings } from '@/domain/settings/settings';
 
 /**
- * App-wide defaults. Values here become user-configurable in Settings (Phase 7);
- * until then they are the single source of truth for currency and locale.
+ * App-wide constants. User preferences (currency, theme, reminder lead time) live in the settings
+ * store; `DEFAULT_SETTINGS` is what a fresh install starts with.
  */
 export const APP_CONFIG = {
-  currency: 'INR',
+  /** Dates and numbers outside money are always formatted in this locale. */
   locale: 'en-IN',
-  /** Payment reminders: 1 day before each due date, at 9:00 local time. */
-  reminders: { daysBefore: 1, minutesOfDay: 9 * 60 },
-} as const satisfies { currency: CurrencyCode; locale: string; reminders: ReminderTiming };
+  /** Payment reminders fire at this local time (minutes since midnight: 9:00). */
+  reminderMinutesOfDay: 9 * 60,
+} as const satisfies { locale: string; reminderMinutesOfDay: number };
+
+export const DEFAULT_SETTINGS: Readonly<AppSettings> = {
+  currency: 'INR',
+  theme: 'system',
+  reminderDaysBefore: 1,
+};

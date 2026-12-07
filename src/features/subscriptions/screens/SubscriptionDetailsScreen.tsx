@@ -24,6 +24,7 @@ import { nextDueDate } from '@/domain/payment/paymentSchedule';
 import { CATEGORY_LABELS } from '@/domain/subscription/subscription';
 import { displayDate, money, relativeDays } from '@/lib/format';
 import { useToday } from '@/lib/hooks/useToday';
+import { useCurrency } from '@/store/useSettingsStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
@@ -38,6 +39,7 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
   const router = useRouter();
   const styles = useThemedStyles(createStyles);
   const today = useToday();
+  const currency = useCurrency();
   const { subscription, isLoading } = useSubscription(id);
   const updateSubscription = useSubscriptionStore((s) => s.updateSubscription);
   const removeSubscription = useSubscriptionStore((s) => s.removeSubscription);
@@ -167,7 +169,7 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
           {`${BILLING_CYCLE_LABELS[billingCycle]} price`}
         </Text>
         <Text variant="display" tabular numberOfLines={1} adjustsFontSizeToFit>
-          {money(amount)}
+          {money(amount, currency)}
         </Text>
         {nextDue !== null ? (
           <Text variant="bodySmall" tone={daysUntilDue < 0 ? 'danger' : 'secondary'}>
@@ -179,17 +181,17 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
       </Card>
 
       <Card padding="none">
-        <ListItem title="Billing" subtitle={pricePerCycle(amount, billingCycle)} />
+        <ListItem title="Billing" subtitle={pricePerCycle(amount, billingCycle, currency)} />
         <ListItem divider title="First billing date" subtitle={displayDate(anchorDate)} />
         <ListItem
           divider
           title="Monthly cost"
-          subtitle={money(normalizeCost(amount, billingCycle, 'month'))}
+          subtitle={money(normalizeCost(amount, billingCycle, 'month'), currency)}
         />
         <ListItem
           divider
           title="Yearly cost"
-          subtitle={money(normalizeCost(amount, billingCycle, 'year'))}
+          subtitle={money(normalizeCost(amount, billingCycle, 'year'), currency)}
         />
         {notes ? <ListItem divider title="Notes" subtitle={notes} /> : null}
       </Card>
@@ -202,7 +204,7 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
               <ListItem
                 key={payment.id}
                 divider={index > 0}
-                title={money(payment.amount)}
+                title={money(payment.amount, currency)}
                 subtitle={
                   payment.status === 'paid'
                     ? `Paid ${displayDate(paymentDate(payment))}`

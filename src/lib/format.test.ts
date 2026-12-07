@@ -2,8 +2,13 @@ import { displayDate, displayPeriod, money, monthLabel, relativeDays, timeOfDay 
 
 describe('format', () => {
   it('formats money in INR with Indian digit grouping', () => {
-    expect(money(149900)).toBe('₹1,499.00');
-    expect(money(10000000)).toBe('₹1,00,000.00');
+    expect(money(149900, 'INR')).toBe('₹1,499.00');
+    expect(money(10000000, 'INR')).toBe('₹1,00,000.00');
+  });
+
+  it('formats the same amount in another currency without converting it', () => {
+    expect(money(10000000, 'USD')).toBe('$100,000.00');
+    expect(money(149900, 'GBP')).toBe('£1,499.00');
   });
 
   it('formats dates and month labels in the app locale', () => {

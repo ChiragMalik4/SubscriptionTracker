@@ -1,10 +1,15 @@
 import { fireEvent, screen } from '@testing-library/react-native';
 
+import { DEFAULT_SETTINGS } from '@/config/app.config';
+import { settingsStore } from '@/store/useSettingsStore';
 import { renderWithProviders } from '@/test/render';
 
 import { type SubscriptionFormValues } from '../form/subscriptionForm.schema';
 import { SubscriptionForm } from './SubscriptionForm';
 
+jest.mock('@react-native-async-storage/async-storage', () =>
+  jest.requireActual('@react-native-async-storage/async-storage/jest/async-storage-mock'),
+);
 jest.mock('@react-native-community/datetimepicker', () => ({
   __esModule: true,
   default: () => null,
@@ -93,6 +98,19 @@ describe('SubscriptionForm', () => {
     expect(screen.getByText(/^Next billing: /)).toBeOnTheScreen();
   });
 
+  it('shows the display currency’s symbol on amount fields', async () => {
+    await renderForm();
+    expect(screen.getByText('₹')).toBeOnTheScreen();
+
+    settingsStore.setState({ settings: { ...DEFAULT_SETTINGS, currency: 'USD' } });
+    try {
+      await renderForm({ askInitialPayment: true });
+      expect(screen.getAllByText('$').length).toBeGreaterThan(0);
+    } finally {
+      settingsStore.setState({ settings: { ...DEFAULT_SETTINGS } });
+    }
+  });
+
   it('shows the status selector only when editing', async () => {
     await renderForm();
     expect(screen.queryByRole('button', { name: 'Cancelled' })).not.toBeOnTheScreen();
@@ -178,7 +196,7 @@ describe('SubscriptionForm', () => {
       await fireEvent.changeText(screen.getByLabelText('Amount paid'), '0');
       await fireEvent.press(screen.getByRole('button', { name: 'Save subscription' }));
 
-      expect(screen.getByText('Amount must be more than ₹0')).toBeOnTheScreen();
+      expect(screen.getByText('Amount must be more than 0')).toBeOnTheScreen();
       expect(onSubmit).not.toHaveBeenCalled();
     });
   });

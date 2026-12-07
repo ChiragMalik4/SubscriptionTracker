@@ -4,6 +4,7 @@ import { Button, Card, ChoiceChips, DateField, Icon, Text, TextField } from '@/c
 import { nextBillingDate } from '@/domain/billing/billing';
 import { compareIsoDates, isIsoDate, toIsoDate, toLocalDate } from '@/domain/date/isoDate';
 import { type InitialPaymentDraft } from '@/domain/payment/payment.types';
+import { currencySymbol } from '@/domain/money/money';
 import { initialOccurrence } from '@/domain/payment/paymentSchedule';
 import {
   SUBSCRIPTION_NAME_MAX_LENGTH,
@@ -12,6 +13,7 @@ import {
 import { type SubscriptionInput } from '@/domain/subscription/subscription.types';
 import { displayDate } from '@/lib/format';
 import { useToday } from '@/lib/hooks/useToday';
+import { useCurrency } from '@/store/useSettingsStore';
 import { type Theme, useTheme, useThemedStyles } from '@/theme';
 
 import {
@@ -53,6 +55,7 @@ export function SubscriptionForm({
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
   const today = useToday();
+  const symbol = currencySymbol(useCurrency());
   const {
     values,
     errors,
@@ -108,7 +111,7 @@ export function SubscriptionForm({
 
       <TextField
         label="Amount"
-        prefix="₹"
+        prefix={symbol}
         placeholder="0.00"
         value={values.amount}
         onChangeText={(text) => setField('amount', text)}
@@ -159,7 +162,7 @@ export function SubscriptionForm({
               />
               <TextField
                 label="Amount paid"
-                prefix="₹"
+                prefix={symbol}
                 placeholder="0.00"
                 value={payment.amount}
                 onChangeText={(text) => setPaymentField('amount', text)}

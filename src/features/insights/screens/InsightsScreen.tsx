@@ -18,6 +18,7 @@ import {
 import { type MonthlyCharges } from '@/domain/subscription/spending';
 import { CATEGORY_LABELS } from '@/domain/subscription/subscription';
 import { displayDate, displayPeriod, money, monthLabel } from '@/lib/format';
+import { useCurrency } from '@/store/useSettingsStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
@@ -33,6 +34,7 @@ const toBars = (series: readonly MonthlyCharges[]) =>
 
 export function InsightsScreen() {
   const router = useRouter();
+  const currency = useCurrency();
   const styles = useThemedStyles(createStyles);
   const [range, setRange] = useState<InsightsRange>('month');
 
@@ -99,7 +101,7 @@ export function InsightsScreen() {
           </Text>
           <View style={styles.amountRow}>
             <Text variant="display" tabular numberOfLines={1} adjustsFontSizeToFit>
-              {money(total)}
+              {money(total, currency)}
             </Text>
             {change !== null ? <ChangeBadge change={change} comparedWith={previousLabel} /> : null}
           </View>
@@ -108,12 +110,12 @@ export function InsightsScreen() {
           </Text>
           <Text variant="caption" tone="secondary">
             {change !== null
-              ? `vs ${money(previousTotal)} paid ${previousSpan}`
+              ? `vs ${money(previousTotal, currency)} paid ${previousSpan}`
               : `No payments ${previousSpan} to compare with`}
           </Text>
           {expected.count > 0 ? (
             <Text variant="caption" tone="secondary">
-              {`${money(expected.amount)} still expected by ${displayDate(expected.by)}` +
+              {`${money(expected.amount, currency)} still expected by ${displayDate(expected.by)}` +
                 (expected.overdueCount > 0 ? ` · ${expected.overdueCount} overdue` : '')}
             </Text>
           ) : null}
@@ -133,7 +135,7 @@ export function InsightsScreen() {
                       {CATEGORY_LABELS[entry.category]}
                     </Text>
                     <Text variant="bodySmall" tabular>
-                      {money(entry.amount)}
+                      {money(entry.amount, currency)}
                     </Text>
                     <Text variant="bodySmall" tone="secondary" tabular style={styles.percent}>
                       {`${Math.round(entry.share * 100)}%`}

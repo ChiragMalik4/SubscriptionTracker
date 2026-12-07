@@ -3,6 +3,8 @@ import { Alert, type AlertButton, Linking } from 'react-native';
 
 import { reminderPermissionStore } from '@/notifications/reminderPermission';
 
+import { DEFAULT_SETTINGS } from '@/config/app.config';
+import { settingsStore } from '@/store/useSettingsStore';
 import { subscriptionStore } from '@/store/useSubscriptionStore';
 import { notificationsMock } from '@/test/expoNotificationsMock';
 import { renderWithProviders } from '@/test/render';
@@ -35,6 +37,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   notificationsMock.reset();
   reminderPermissionStore.setState({ permission: 'granted' });
+  settingsStore.setState({ status: 'ready', settings: { ...DEFAULT_SETTINGS } });
   subscriptionStore.setState({ ...initialState, status: 'ready', subscriptions: [netflix] });
 });
 
@@ -344,6 +347,23 @@ describe('SubscriptionDetailsScreen', () => {
       expect(screen.getByText('Notifications are blocked')).toBeOnTheScreen();
       await fireEvent.press(screen.getByRole('button', { name: 'Open settings' }));
       expect(openSettings).toHaveBeenCalled();
+    });
+
+    it('follows the reminder lead time from Settings', async () => {
+      settingsStore.setState({ settings: { ...DEFAULT_SETTINGS, reminderDaysBefore: 3 } });
+      subscriptionStore.setState({ subscriptions: [upcoming] });
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+      expect(screen.getByText('Reminder on 4 Apr 2026 at 9:00 am')).toBeOnTheScreen();
+      expect(screen.getByText('Sent 3 days before each payment, at 9:00 am.')).toBeOnTheScreen();
+    });
+
+    it('says when reminders are turned off in Settings', async () => {
+      settingsStore.setState({ settings: { ...DEFAULT_SETTINGS, reminderDaysBefore: null } });
+      subscriptionStore.setState({ subscriptions: [upcoming] });
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+      expect(screen.getByText('Payment reminders are turned off')).toBeOnTheScreen();
+      expect(screen.queryByText(/Reminder on/)).not.toBeOnTheScreen();
+      expect(screen.queryByRole('button', { name: 'Turn on reminders' })).not.toBeOnTheScreen();
     });
 
     it('has no reminders for cancelled subscriptions', async () => {
