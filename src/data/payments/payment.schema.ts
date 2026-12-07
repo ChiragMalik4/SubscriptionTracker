@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { isoDateSchema } from '@/data/subscriptions/subscription.schema';
+import { SUPPORTED_CURRENCIES } from '@/domain/money/money';
 import { PAYMENT_NOTE_MAX_LENGTH } from '@/domain/payment/payment';
 import { type Payment } from '@/domain/payment/payment.types';
 import {
@@ -13,6 +14,7 @@ const paymentBaseSchema = z.object({
   subscriptionId: z.string().min(1),
   dueDate: isoDateSchema,
   amount: z.int().nonnegative(),
+  currency: z.enum(SUPPORTED_CURRENCIES),
   subscriptionName: z.string().trim().min(1).max(SUBSCRIPTION_NAME_MAX_LENGTH),
   category: z.enum(SUBSCRIPTION_CATEGORIES),
   note: z.string().trim().max(PAYMENT_NOTE_MAX_LENGTH).optional(),

@@ -4,14 +4,14 @@ import { Button, Card, ChoiceChips, DateField, Icon, Text, TextField } from '@/c
 import { nextBillingDate } from '@/domain/billing/billing';
 import { compareIsoDates, isIsoDate, toIsoDate, toLocalDate } from '@/domain/date/isoDate';
 import { type InitialPaymentDraft } from '@/domain/payment/payment.types';
-import { currencySymbol } from '@/domain/money/money';
+import { type CurrencyCode } from '@/domain/money/money';
 import { initialOccurrence } from '@/domain/payment/paymentSchedule';
 import {
   SUBSCRIPTION_NAME_MAX_LENGTH,
   SUBSCRIPTION_NOTES_MAX_LENGTH,
 } from '@/domain/subscription/subscription';
 import { type SubscriptionInput } from '@/domain/subscription/subscription.types';
-import { displayDate } from '@/lib/format';
+import { displayDate, symbolIn } from '@/lib/format';
 import { useToday } from '@/lib/hooks/useToday';
 import { useCurrency } from '@/store/useSettingsStore';
 import { type Theme, useTheme, useThemedStyles } from '@/theme';
@@ -24,7 +24,12 @@ import {
 import { type SubscriptionFormValues } from '../form/subscriptionForm.schema';
 import { type ScrollIntoViewBindings } from '../hooks/useScrollIntoViewOnFocus';
 import { useSubscriptionForm } from '../hooks/useSubscriptionForm';
-import { BILLING_CYCLE_CHOICES, CATEGORY_CHOICES, STATUS_CHOICES } from '../labels';
+import {
+  BILLING_CYCLE_CHOICES,
+  CATEGORY_CHOICES,
+  CURRENCY_CHOICES,
+  STATUS_CHOICES,
+} from '../labels';
 
 type SubscriptionFormProps = {
   initialValues: SubscriptionFormValues;
@@ -55,7 +60,7 @@ export function SubscriptionForm({
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
   const today = useToday();
-  const symbol = currencySymbol(useCurrency());
+  const displayCurrency = useCurrency();
   const {
     values,
     errors,
@@ -78,6 +83,17 @@ export function SubscriptionForm({
   const nextDate = anchorIsValid
     ? nextBillingDate(values.anchorDate, values.billingCycle, today)
     : null;
+  // Amounts are typed in the subscription's own currency.
+  const symbol = symbolIn(values.currency, displayCurrency);
+
+  function chooseCurrency(currency: CurrencyCode) {
+    if (currency === values.currency) return;
+    setField('currency', currency);
+    // An amount typed for another currency is meaningless in this one: it must be re-entered.
+    setField('amount', '');
+    if (payment !== null && payment.amount !== '') setPaymentField('amount', '');
+  }
+
   // The occurrence an initial payment covers: the current billing period's.
   const firstOccurrence = anchorIsValid
     ? initialOccurrence(values.anchorDate, values.billingCycle, today)
@@ -108,6 +124,21 @@ export function SubscriptionForm({
         autoCorrect={false}
         maxLength={SUBSCRIPTION_NAME_MAX_LENGTH}
       />
+
+      <View style={styles.section}>
+        <ChoiceChips
+          label="Currency"
+          options={CURRENCY_CHOICES}
+          value={values.currency}
+          onChange={chooseCurrency}
+          error={errors.currency}
+        />
+        <Text variant="caption" tone="secondary">
+          {showStatus
+            ? 'Changing it clears the amount. Recorded payments keep their own currency.'
+            : 'The currency you’re billed in. Changing it clears the amount.'}
+        </Text>
+      </View>
 
       <TextField
         label="Amount"

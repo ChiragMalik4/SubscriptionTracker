@@ -132,7 +132,13 @@ describe('persistence across app restarts', () => {
   });
 
   it('upgrades saved v1 data on launch and keeps every subscription', async () => {
-    const { paymentsTrackedFrom: _omitted, ...v1 } = buildSubscription({ id: 'old' });
+    const {
+      paymentsTrackedFrom: _omitted,
+      currency: _none,
+      ...v1
+    } = buildSubscription({
+      id: 'old',
+    });
     const raw = JSON.stringify({ version: 1, subscriptions: [v1] });
     await asyncKeyValueStorage.setItem(SUBSCRIPTIONS_STORAGE_KEY, raw);
 
@@ -140,13 +146,13 @@ describe('persistence across app restarts', () => {
     await app.getState().hydrate();
     expect(app.getState()).toMatchObject({ status: 'ready', payments: [], loadIssues: [] });
     expect(app.getState().subscriptions).toEqual([
-      { ...v1, paymentsTrackedFrom: expect.any(String) },
+      { ...v1, paymentsTrackedFrom: expect.any(String), currency: 'INR' },
     ]);
     expect(await asyncKeyValueStorage.getItem(migrationBackupKey(1))).toBe(raw);
     expect(
       JSON.parse((await asyncKeyValueStorage.getItem(SUBSCRIPTIONS_STORAGE_KEY))!),
     ).toMatchObject({
-      version: 2,
+      version: 3,
     });
   });
 });

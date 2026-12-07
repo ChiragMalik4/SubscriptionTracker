@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 
 import { useToday } from '@/lib/hooks/useToday';
+import { useConversion } from '@/store/useExchangeRateStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 
 import { buildDashboard } from '../dashboard';
@@ -10,8 +11,9 @@ export function useDashboard() {
   const subscriptions = useSubscriptionStore((s) => s.subscriptions);
   const payments = useSubscriptionStore((s) => s.payments);
   const today = useToday();
+  const { conversion } = useConversion();
   return useMemo(
-    () => buildDashboard(subscriptions, payments, today),
-    [subscriptions, payments, today],
+    () => buildDashboard(subscriptions, payments, today, conversion),
+    [subscriptions, payments, today, conversion],
   );
 }

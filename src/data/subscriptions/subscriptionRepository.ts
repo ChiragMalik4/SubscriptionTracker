@@ -350,6 +350,7 @@ export function createSubscriptionRepository(
       subscriptionId: subscription.id,
       subscriptionName: subscription.name,
       category: subscription.category,
+      currency: subscription.currency,
       createdAt: timestamp,
       updatedAt: timestamp,
     });

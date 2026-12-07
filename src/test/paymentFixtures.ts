@@ -8,6 +8,7 @@ const base = {
   subscriptionId: 'sub-1',
   dueDate: '2026-01-07',
   amount: 64900,
+  currency: 'INR',
   subscriptionName: 'Netflix',
   category: 'entertainment',
   createdAt: '2026-01-07T00:00:00.000Z',

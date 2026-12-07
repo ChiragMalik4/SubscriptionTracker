@@ -17,7 +17,15 @@ import {
 } from '@/components/ui';
 import { type MonthlyCharges } from '@/domain/subscription/spending';
 import { CATEGORY_LABELS } from '@/domain/subscription/subscription';
-import { displayDate, displayPeriod, money, monthLabel } from '@/lib/format';
+import {
+  displayDate,
+  displayPeriod,
+  excludedNote,
+  monthLabel,
+  ratesNote,
+  totalText,
+} from '@/lib/format';
+import { useConversion } from '@/store/useExchangeRateStore';
 import { useCurrency } from '@/store/useSettingsStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
@@ -43,6 +51,7 @@ export function InsightsScreen() {
   const hydrate = useSubscriptionStore((s) => s.hydrate);
   const hasSubscriptions = useSubscriptionStore((s) => s.subscriptions.length > 0);
   const insights = useInsights(range);
+  const { view: rates, foreign } = useConversion();
 
   function renderContent() {
     if (status === 'idle' || status === 'loading') {
@@ -75,6 +84,18 @@ export function InsightsScreen() {
     const previousLabel =
       months === 1 ? 'the same days last month' : `the same span ${months} months earlier`;
     const previousSpan = displayPeriod(previous.start, previous.end);
+    const totalExcluded = excludedNote(total);
+    const expectedExcluded = excludedNote(expected);
+    let comparison: string;
+    if (change !== null) {
+      comparison = `vs ${totalText(previousTotal, currency)} paid ${previousSpan}`;
+    } else if (total.complete && previousTotal.complete) {
+      comparison = `No payments ${previousSpan} to compare with`;
+    } else {
+      // A change against a partial total would mislead.
+      comparison = `${totalText(previousTotal, currency)} paid ${previousSpan}; not compared while some amounts can’t be converted`;
+    }
+    const shares = categories.every((entry) => entry.share !== null);
 
     return (
       <>
@@ -101,49 +122,69 @@ export function InsightsScreen() {
           </Text>
           <View style={styles.amountRow}>
             <Text variant="display" tabular numberOfLines={1} adjustsFontSizeToFit>
-              {money(total, currency)}
+              {totalText(total, currency)}
             </Text>
             {change !== null ? <ChangeBadge change={change} comparedWith={previousLabel} /> : null}
           </View>
           <Text variant="caption" tone="secondary">
             {`Successful payments, ${displayPeriod(current.start, current.end)}`}
           </Text>
+          {totalExcluded ? (
+            <Text variant="caption" tone="secondary">
+              {totalExcluded}
+            </Text>
+          ) : null}
           <Text variant="caption" tone="secondary">
-            {change !== null
-              ? `vs ${money(previousTotal, currency)} paid ${previousSpan}`
-              : `No payments ${previousSpan} to compare with`}
+            {comparison}
           </Text>
           {expected.count > 0 ? (
             <Text variant="caption" tone="secondary">
-              {`${money(expected.amount, currency)} still expected by ${displayDate(expected.by)}` +
-                (expected.overdueCount > 0 ? ` · ${expected.overdueCount} overdue` : '')}
+              {`${totalText(expected, currency)} still expected by ${displayDate(expected.by)}` +
+                (expected.overdueCount > 0 ? ` · ${expected.overdueCount} overdue` : '') +
+                (expectedExcluded ? ` · ${expectedExcluded}` : '')}
             </Text>
           ) : null}
           <View style={styles.chart}>
             <BarChart data={toBars(insights.chart)} height={120} />
           </View>
+          {foreign.length > 0 ? (
+            <Text variant="caption" tone="secondary">
+              {ratesNote(rates)}
+            </Text>
+          ) : null}
         </Card>
 
         <View>
           <SectionHeader title="Spend by category" />
           <Card style={styles.categories}>
             {categories.length > 0 ? (
-              categories.map((entry) => (
-                <View key={entry.category} style={styles.gap}>
-                  <View style={styles.categoryRow}>
-                    <Text variant="bodySmall" style={styles.categoryName}>
-                      {CATEGORY_LABELS[entry.category]}
-                    </Text>
-                    <Text variant="bodySmall" tabular>
-                      {money(entry.amount, currency)}
-                    </Text>
-                    <Text variant="bodySmall" tone="secondary" tabular style={styles.percent}>
-                      {`${Math.round(entry.share * 100)}%`}
-                    </Text>
+              categories.map((entry) => {
+                const excluded = excludedNote(entry);
+                return (
+                  <View key={entry.category} style={styles.gap}>
+                    <View style={styles.categoryRow}>
+                      <Text variant="bodySmall" style={styles.categoryName}>
+                        {CATEGORY_LABELS[entry.category]}
+                      </Text>
+                      <Text variant="bodySmall" tabular>
+                        {totalText(entry, currency)}
+                      </Text>
+                      {/* Shares of a partial total would mislead: hidden until all convert. */}
+                      {shares && entry.share !== null ? (
+                        <Text variant="bodySmall" tone="secondary" tabular style={styles.percent}>
+                          {`${Math.round(entry.share * 100)}%`}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {excluded ? (
+                      <Text variant="caption" tone="secondary">
+                        {excluded}
+                      </Text>
+                    ) : null}
+                    {shares && entry.share !== null ? <ProgressBar value={entry.share} /> : null}
                   </View>
-                  <ProgressBar value={entry.share} />
-                </View>
-              ))
+                );
+              })
             ) : (
               <Text variant="bodySmall" tone="secondary" style={styles.center}>
                 No payments in this period.

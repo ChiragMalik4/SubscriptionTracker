@@ -14,7 +14,7 @@ const NOW = new Date('2026-04-01T10:00:00.000Z');
 const netflix = buildSubscription({ id: 'n', name: 'Netflix' });
 const spotify = buildSubscription({ id: 's', name: 'Spotify' });
 const paid = buildPaidPayment({ id: 'p', subscriptionId: 'n' });
-const stored = JSON.stringify({ version: 2, subscriptions: [netflix], payments: [paid] });
+const stored = JSON.stringify({ version: 3, subscriptions: [netflix], payments: [paid] });
 
 async function setup(storage: KeyValueStorage) {
   const store = createSubscriptionStore(createSubscriptionRepository(storage, { now: () => NOW }));

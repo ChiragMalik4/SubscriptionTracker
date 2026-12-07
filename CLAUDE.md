@@ -1,7 +1,8 @@
 # SubTrack
 
 Subscriptions tracker for Android and iOS (Android-first for development and testing).
-Frontend-only with local persistence for now; backend, auth and cloud sync are a later phase.
+Frontend-only with local persistence for now; backend, auth and cloud sync are a later phase. The only network
+access is fetching exchange rates (Frankfurter).
 
 @AGENTS.md
 
@@ -43,7 +44,7 @@ Layered; dependencies point **downward only**:
 | Notifications | `src/notifications/`      | Local notifications: reminder scheduling + sync, permission, tap handling (hooks)           | store, lib, domain, config (never UI)                        |
 | State         | `src/store/`              | Zustand stores; actions call repositories                                                   | data, domain                                                 |
 | Domain        | `src/domain/`             | Pure TypeScript types and business rules                                                    | **nothing** framework-related                                |
-| Data          | `src/data/`               | Storage adapters, repositories, persisted-data schemas, migrations                          | domain                                                       |
+| Data          | `src/data/`               | Storage adapters, repositories, persisted-data schemas, migrations, exchange-rate client    | domain                                                       |
 | Config        | `src/config/`             | App-wide constants/defaults                                                                 | domain (types only)                                          |
 
 Rules (domain/data/store/lib boundaries and storage access are enforced by ESLint `no-restricted-imports`):
@@ -56,6 +57,8 @@ Rules (domain/data/store/lib boundaries and storage access are enforced by ESLin
   layer.
 - Only `src/features/settings/backupFiles.ts` may import `expo-file-system`, `expo-document-picker` and
   `expo-sharing` (lint-enforced); flows that span stores (`store/dataManagement.ts`) get file text from it.
+- Only `src/data/exchangeRates/frankfurterClient.ts` may make network requests: `fetch`, `XMLHttpRequest`,
+  `WebSocket` and `EventSource` (also via `globalThis`/`window`/`global`/`self`) are lint errors everywhere else.
 - Non-route code never lives in `src/app/`.
 
 ### Current structure
@@ -74,8 +77,8 @@ src/
 │   └── navigation/         # TabBar (custom bottom tab bar)
 ├── config/
 │   └── app.config.ts       # APP_CONFIG (date locale en-IN, reminder time 9:00) + DEFAULT_SETTINGS
-├── lib/                    # format.ts (money(amount, currency), displayDate, displayPeriod, monthLabel, relativeDays,
-│                           # timeOfDay), hooks/useToday
+├── lib/                    # format.ts (money, originalMoney/moneyIn/symbolIn, totalText, excludedNote, ratesNote,
+│                           # displayDate, displayPeriod, monthLabel, relativeDays, timeOfDay), hooks/useToday
 ├── data/
 │   ├── storage/            # KeyValueStorage interface, AsyncStorage + in-memory adapters
 │   ├── persistence/        # migrate(): versioned-data migration runner
@@ -83,9 +86,11 @@ src/
 │   ├── subscriptions/      # Zod schema, migrations, repository (subscriptions + payments, recovery, write queue,
 │   │                       # export snapshot, replace all, clear all), dataset.ts (strict whole-dataset check)
 │   ├── settings/           # Settings schema (per-field) + repository (recovery, newer-version protection)
+│   ├── exchangeRates/      # frankfurterClient (the only network access; response validation), exchangeRateCache
 │   └── backup/             # Backup file format: serializeBackup / parseBackup (all-or-nothing validation)
 ├── domain/
-│   ├── money/              # Minor-unit money type, supported currencies, formatting, symbols, input parsing
+│   ├── money/              # Minor-unit money type, supported currencies, formatting, symbols, input parsing;
+│   │                       # exchange.ts (rate tables, per-currency totals, convertTotals)
 │   ├── settings/           # AppSettings (currency, theme, reminder lead time), reminderTiming
 │   ├── date/               # IsoDate (YYYY-MM-DD) arithmetic: addDays/addMonths (month-end clamping), ...
 │   ├── billing/            # Billing cycles, billing dates from an anchor, cost normalisation
@@ -104,8 +109,9 @@ src/
 │                           # syncReminders, appReminders (shared sync + clearReminderNotifications),
 │                           # reminderPermission (store), notificationSetup (channel, handler),
 │                           # useReminderSync, useReminderResponses
-├── store/                  # subscriptionStore / settingsStore (factories, testable) + useSubscriptionStore /
-│                           # useSettingsStore (app instances), dataManagement (export, import, clear all)
+├── store/                  # subscriptionStore / settingsStore / exchangeRateStore (factories, testable) +
+│                           # useSubscriptionStore / useSettingsStore / useExchangeRateStore (app instances; rate sync,
+│                           # useConversion), dataManagement (export, import, clear all)
 ├── test/                   # Test-only: fixtures, renderWithProviders, expoNotificationsMock
 └── theme/                  # colors, spacing, shape (radius/elevation), typography, fonts, ThemeProvider
 ```
@@ -152,12 +158,37 @@ Planned additions: `components/form/`.
 ## Domain decisions
 
 - **Money** is an integer in minor units (paise): `149900` = ₹1,499.00. Never use floats for money. Format with `formatMoney()` from `@/domain/money/money`.
-- **Currency**: one app-wide **display** currency, a setting (`SUPPORTED_CURRENCIES`: INR, USD, EUR, GBP, AUD, CAD,
-  SGD, AED; default INR). All use 2 minor-unit digits. Changing it only changes formatting — stored amounts are never
-  converted (Settings says "Amounts aren’t converted."). Money is formatted in the currency's own locale
-  (`CURRENCY_LOCALES`: ₹1,00,000.00, $100,000.00); read it with `useCurrency()` and pass it to `money(amount,
-currency)` / `currencySymbol` — never hard-code a symbol. Dates stay `en-IN` (`APP_CONFIG.locale`). Per-record
-  currencies and FX are out of scope.
+- **Currency**: every subscription and payment stores its **own** `currency` (`SUPPORTED_CURRENCIES`: INR, USD, EUR,
+  GBP, AUD, CAD, SGD, AED; all 2 minor-unit digits). A payment copies its subscription's currency when recorded and
+  keeps it if the subscription's currency later changes. The **display** currency is a setting (default INR, read
+  with `useCurrency()`): totals are converted into it for display; **stored amounts are never converted or
+  rewritten**. Money is formatted in the currency's own locale (`CURRENCY_LOCALES`: ₹1,00,000.00, $100,000.00) with
+  `money(amount, currency)`; an amount in its original currency next to other currencies uses
+  `originalMoney`/`moneyIn`/`symbolIn`, which give "$" currencies a distinct symbol (US$, A$, CA$, SGD). Never
+  hard-code a symbol. Dates stay `en-IN` (`APP_CONFIG.locale`).
+- **Conversion** (`domain/money/exchange.ts`): amounts are only ever added **within one currency**
+  (`CurrencyTotals`, exact, possibly fractional); `convertTotals(totals, { to, rates })` converts each currency's
+  subtotal through the `RateTable` (cross rates through its base), adds them and rounds **once** (halves away from
+  zero, `roundMinor`), returning `ConvertedTotal { amount, unconverted, complete }`. Amounts without a rate go to
+  `unconverted` and are **never added and never shown with the display symbol**: totals show the converted part
+  plus "Excludes US$12.99 — no exchange rate yet" (`excludedNote`), or "—" when nothing converted (`totalText`).
+  Every summing function (`recurringSpend`, `paidInRange`, `monthlyPaid`, `paidByCategory`, `chargesInRange`, ...)
+  takes a `Conversion` and returns converted totals; `totalChange` and category shares (`share: null`) are only
+  given when every amount converted. Past payments convert at the **latest** rates, and screens that convert show
+  the rate date (`ratesNote`). The subscription list's Price sort compares converted yearly costs (no rate → last).
+- **Exchange rates** (Frankfurter v2, `https://api.frankfurter.dev/v2/rates?base=X&quotes=A,B` — free, no key,
+  blended rates): `frankfurterClient` is the only network code; it sends currency codes only, times out after 10 s,
+  and validates the answer (every record for the base, each requested quote once, finite rate > 0, valid date no
+  later than tomorrow; `observedOn` = oldest date). The cache (`data/exchangeRates/exchangeRateCache.ts`,
+  `subtrack/exchange-rates`, `{ version: 1, tables: { [base]: { observedOn, fetchedAt, rates } } }`) is not user data:
+  a damaged one is ignored, it is never exported, and Clear All deletes it. `exchangeRateStore.ensureRates(base,
+quotes)` fetches only the pairs needed (display currency → other currencies in use), when a quote is missing or
+  the table is ≥ 12 h old; after a failure automatic retries wait 5 min; concurrent calls share one request per
+  base; `force` (Settings → Refresh rates) skips age and backoff; requests started before a `clear()` never write
+  back. `useExchangeRateSync()` (root layout) runs it once data and settings are loaded, on display-currency or
+  currency-in-use changes, on foreground and every 5 min — with a single currency in use **no request is ever
+  made**. `useConversion()` gives screens `{ conversion, view, foreign }`: the display currency's own cached table,
+  else the newest other one (cross rates); `view.stale` after 48 h, `view.failure` (offline vs service error).
 - **Dates**: calendar dates are ISO `YYYY-MM-DD` strings (`IsoDate`, `@/domain/date/isoDate`), with arithmetic on
   UTC calendar days so time zones/DST never shift them. `createdAt`/`updatedAt` are ISO timestamps (audit only).
   Domain functions take "today" as a parameter; only callers read the clock (`toIsoDate(new Date())`).
@@ -170,7 +201,8 @@ currency)` / `currencySymbol` — never hard-code a symbol. Dates stay `en-IN` (
   permanently deletes all its payments (paid and failed) in the same envelope write (`remove`), so Insights stop
   counting them; to keep history, cancel instead. **Cancelling** (details screen, active subscriptions only, after
   confirmation) is `updateSubscription(id, { status: 'cancelled' })`: payments are untouched and keep counting as
-  history; a cancelled subscription has no next due date and cannot record new payments. Payments without a loaded
+  history; a cancelled subscription has no next due date and cannot record new payments. A payment's `currency` is
+  its subscription's at recording time. Payments without a loaded
   subscription (left by deletions before this rule, or belonging to a subscription record that failed validation) are
   hidden on load but **never deleted automatically** — a load can't tell the two apart; payments leave storage only
   via `remove` / `removePayment`. New ids never reuse a hidden payment's `subscriptionId`. Outcome is a union:
@@ -190,7 +222,7 @@ currency)` / `currencySymbol` — never hard-code a symbol. Dates stay `en-IN` (
   (`recurringSpend`); `normalizeCost` rounds a single subscription to whole paise.
 - **Spending**: normalised spend and schedule-based maths (`recurringSpend`, `chargesInRange`, ...) count only `active`
   subscriptions. Statuses: `active | cancelled`. Categories: fixed list in `domain/subscription/subscription.ts`.
-- **Persisted data**: one JSON envelope `{ version: 2, subscriptions, payments }` under `subtrack/subscriptions`, so a
+- **Persisted data**: one JSON envelope `{ version: 3, subscriptions, payments }` under `subtrack/subscriptions`, so a
   subscription and its initial payment are written atomically. Every record is validated with Zod on load and before
   every write. Format changes bump
   `SUBSCRIPTIONS_DATA_VERSION` and add a step in `createSubscriptionMigrations({ today })` (keyed by the version it
@@ -198,21 +230,29 @@ currency)` / `currencySymbol` — never hard-code a symbol. Dates stay `en-IN` (
   `subtrack/subscriptions/backup-v<from>` and then persists the upgraded envelope once (so date-dependent steps
   aren't recomputed each launch). **v1 → v2**: adds `payments: []` and sets each subscription's
   `paymentsTrackedFrom` to its next upcoming billing date (today counts) — no history is invented or backfilled, and
-  nothing is overdue right after upgrading. A tampered envelope with two `paid` payments for one occurrence keeps the
+  nothing is overdue right after upgrading. **v2 → v3** (`upgradeV2ToV3`): every subscription and payment without a
+  `currency` gets `INR` (the only currency amounts could be entered in before); amounts are unchanged; records that
+  already name a currency, or aren't objects, are left for record validation (invalid ones are backed up as usual).
+  The raw v2 data is kept at `subtrack/subscriptions/backup-v2`. A tampered envelope with two `paid` payments for one occurrence keeps the
   first and reports the rest as invalid records.
 - **Corrupt data is never silently destroyed**: an unreadable blob or invalid records are copied to
   `subtrack/subscriptions/backup` and reported as `loadIssues`; valid records are kept. Data from a newer app
   version (`UnsupportedDataVersionError`) is neither read nor overwritten.
 - **Form input**: amounts are typed in major units and converted with `parseMoneyInput` (string maths, no floats;
   accepts `1,499.50` / `₹649` / `$12` / `AED 20` — any supported symbol or code, max 2 decimals) and shown for editing
-  with `formatMoneyInput`. Amount fields show the display currency's symbol. The form requires an amount above 0
+  with `formatMoneyInput`. The subscription form has a Currency choice (new subscriptions start in the display
+  currency); changing it **clears the amount (and the initial payment's amount)**, which must be re-entered. Amount
+  fields show the symbol of the subscription's own currency (`symbolIn`); recording a payment uses the
+  subscription's currency. The form requires an amount above 0
   ("Amount must be more than 0"; persistence allows 0). Form validation lives in
   `features/subscriptions/form/subscriptionForm.schema.ts`; the persisted-record schema stays in `data/`.
   Shared limits (`SUBSCRIPTION_NAME_MAX_LENGTH`, `SUBSCRIPTION_NOTES_MAX_LENGTH`) live in the domain.
 - **Notes**: forms always submit `notes` as a string; an empty string clears stored notes.
 - **Display**: dates via `formatIsoDate(date, locale)` ("7 Apr 2026"), months via `formatIsoMonth`; native pickers
-  convert with `toLocalDate` / `toIsoDate`. `@/lib/format` binds currency/locale (`money`, `displayDate`,
-  `monthLabel`, `relativeDays`); `features/subscriptions/labels.ts` keeps subscription labels and choice lists.
+  convert with `toLocalDate` / `toIsoDate`. `@/lib/format` binds currency/locale (`money`, `moneyIn`, `totalText`,
+  `excludedNote`, `ratesNote`, `displayDate`, `monthLabel`, `relativeDays`); Home upcoming rows and Subscriptions list rows
+  show the converted price first and the price as charged (`US$10.00 / month`) as secondary text, or the original
+  price with "Not converted" when there is no rate; details show the amount in its own currency with "≈ ₹800.00"; `features/subscriptions/labels.ts` keeps subscription labels and choice lists.
 - **Today**: `useToday()` (`@/lib/hooks`) rolls over at local midnight and re-reads on app foreground. Screen
   tests mock it (`jest.mock('@/lib/hooks/useToday', ...)`) for deterministic dates.
 - **Three measures — never mix them**: _normalised_ spend (`recurringSpend`: "Your monthly spend", a smoothed average
@@ -282,8 +322,9 @@ blocked` (provisional iOS counts as granted), re-read on start and on foreground
   can't be read at all, status is `error` (defaults in memory, nothing written, reminders untouched).
 - **Backup file** (`data/backup/backupFile.ts`): `subtrack-backup-YYYY-MM-DD.json` =
   `{ format: 'subtrack-backup', formatVersion: 1, exportedAt, settings: { version, settings },
-data: { version: 2, subscriptions, payments } }`. `parseBackup` refuses files over 5 MB, non-JSON, non-backups and
-  anything from a newer version (file, settings or data); older data versions go through the normal migrations.
+data: { version: 3, subscriptions, payments } }` (each record with its own currency; exchange rates are never
+  included). `parseBackup` refuses files over 5 MB, non-JSON, non-backups and
+  anything from a newer version (file, settings or data); older data versions go through the normal migrations (a v2 backup imports as INR).
   Validation is **all or nothing** (`checkDataset`): every record strictly valid, unique ids, every payment's
   subscription present, at most one successful payment per occurrence. One problem rejects the file. Recording-time
   rules (`checkPayment`: on schedule, not in the future) are **not** applied — valid history breaks them after a
@@ -310,14 +351,15 @@ data: { version: 2, subscriptions, payments } }`. `parseBackup` refuses files ov
   after any failure.
 - **Clear all data** (`clearAllData`, after a destructive confirmation): deletes subscriptions and payments with every
   recovery copy (`SUBSCRIPTION_STORAGE_KEYS`; if the main key can't be removed, the copies are kept), the settings and
-  both settings copies (`SETTINGS_STORAGE_KEYS`, same rule), and SubTrack's notifications (`clearReminderNotifications`: scheduled ones via the shared sync,
+  both settings copies (`SETTINGS_STORAGE_KEYS`, same rule), the cached exchange rates, and SubTrack's notifications (`clearReminderNotifications`: scheduled ones via the shared sync,
   delivered ones by `content.data.kind`; others untouched — skipped and reported as not deleted if the subscriptions
   couldn't be deleted, since their reminders still apply). Every step is attempted; success is reported only if all
   succeeded, otherwise the failed steps are named, and stores reload so the app shows what is left.
 - **Store**: holds `subscriptions` and `payments` (`addSubscription(input, initialPayment?)`, `recordPayment`,
   `removePayment`; `removeSubscription` also drops the subscription's payments). Mutations are pessimistic (persist,
   then update state) and reject with the error also kept in `error`. Tests create isolated stores with
-  `createSubscriptionStore(repository)` / `createSettingsStore(repository, defaults)` + in-memory storage.
+  `createSubscriptionStore(repository)` / `createSettingsStore(repository, defaults)` /
+  `createExchangeRateStore(cacheRepository, client, { now })` + in-memory storage and a fake client.
 
 ## Conventions
 
@@ -343,6 +385,10 @@ data: { version: 2, subscriptions, payments } }`. `parseBackup` refuses files ov
   `../backupFiles` with a fake (`share`, `pick`); press handlers that open alerts return nothing, so `fireEvent`
   doesn't wait on an unanswered alert.
 - Persistence across restarts: `src/store/persistence.test.ts` builds two stores over the same mocked storage.
+- Exchange rates: no test touches the network. The client is tested with a fake `fetch`; the store with a fake
+  `ExchangeRateClient`; screens that convert set `exchangeRateStore.setState({ cache })` (restore it afterwards); the
+  sync hook test replaces `ensureRates`. Single-currency (INR) domain/view-model tests pass
+  `{ to: 'INR', rates: null }`.
 - `expo-notifications` is mocked for every test by `__mocks__/expo-notifications.ts` (re-exports
   `src/test/expoNotificationsMock.ts`); drive it with `notificationsMock` (`reset`, `setPermission`, `scheduled`,
   `setLaunchResponse`, `tap`, `addPresented`, `presented`, ...). Tests that use the reminder permission reset `reminderPermissionStore`.
@@ -377,6 +423,8 @@ data: { version: 2, subscriptions, payments } }`. `parseBackup` refuses files ov
 - `expo-document-picker` (~58.0), `expo-file-system` (~58.0, the `File`/`Paths` API) and `expo-sharing` (~58.0,
   config plugin in `app.json`): backup import/export, used only by `features/settings/backupFiles.ts`.
   document-picker and sharing are native modules: the **development build must be rebuilt** to include them.
+- No dependency for exchange rates: the Frankfurter v2 API is called with the global `fetch` (in
+  `frankfurterClient.ts` only) and its answers are validated with `zod`.
 - `zustand` (v5): state. Stores are built with `createStore` from `zustand/vanilla` and read via `useStore`.
 
 ## Roadmap
@@ -393,5 +441,8 @@ data: { version: 2, subscriptions, payments } }`. `parseBackup` refuses files ov
       end-to-end device verification (see Testing)
 - [ ] Phase 7 — Settings: currency, theme, default reminder, JSON export/import, clear data — implemented and
       tested; pending verification on an Android development build (rebuilt with the new native modules)
+- [ ] Phase 7.1 — Currency conversion: per-record currencies (data v3, existing records → INR), Frankfurter v2
+      rates (cached, 12 h refresh, 48 h stale, 5 min backoff), converted totals with excluded amounts — implemented
+      and tested; pending verification on a device
 - [ ] Phase 8 — Polish & release prep: a11y, error boundary, icons/splash, EAS profiles
 - [ ] Phase 9 — Backend, auth, cloud sync

@@ -37,6 +37,7 @@ jest.mock('../hooks/useScrollIntoViewOnFocus', () => {
 const values: SubscriptionFormValues = {
   name: '',
   amount: '',
+  currency: 'INR',
   billingCycle: 'monthly',
   anchorDate: '2026-04-07',
   category: 'entertainment',

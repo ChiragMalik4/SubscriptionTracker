@@ -35,7 +35,7 @@ describe('backup file', () => {
       formatVersion: 1,
       exportedAt: '2026-03-31T12:00:00.000Z',
       settings: { version: 1, settings },
-      data: { version: 2 },
+      data: { version: 3 },
     });
   });
 
@@ -59,6 +59,36 @@ describe('backup file', () => {
     });
   });
 
+  it('reads a backup made before currencies as INR, amounts unchanged', () => {
+    const strip = <T extends { currency: unknown }>({ currency: _c, ...rest }: T) => rest;
+    const data = {
+      version: 2,
+      subscriptions: [strip(netflix), strip(spotify)],
+      payments: [strip(paid), strip(failed)],
+    };
+    expect(parseBackup(fileWith({ data }), { today: TODAY })).toMatchObject({
+      ok: true,
+      backup: { subscriptions: [netflix, spotify], payments: [paid, failed] },
+    });
+  });
+
+  it('keeps each record’s own currency', () => {
+    const mixed = {
+      settings,
+      subscriptions: [{ ...netflix, currency: 'USD' as const }, spotify],
+      payments: [paid, { ...failed, currency: 'EUR' as const }],
+    };
+    const result = parseBackup(serializeBackup(mixed, EXPORTED_AT), { today: TODAY });
+    expect(result.ok && result.backup).toMatchObject({
+      subscriptions: mixed.subscriptions,
+      payments: mixed.payments,
+    });
+    const unknown = fileWith({
+      data: { version: 3, subscriptions: [{ ...netflix, currency: 'XYZ' }], payments: [] },
+    });
+    expect(errorOf(unknown)).toMatchObject({ problems: { invalidSubscriptions: 1 } });
+  });
+
   it.each([
     ['too-large', 'x'.repeat(MAX_BACKUP_BYTES + 1)],
     ['not-json', '{"format": '],
@@ -66,20 +96,20 @@ describe('backup file', () => {
     ['not-a-backup', fileWith({ format: 'other-app' })],
     ['newer-version', fileWith({ formatVersion: 2 })],
     ['newer-version', fileWith({ settings: { version: 2, settings } })],
-    ['newer-version', fileWith({ data: { version: 3, subscriptions: [], payments: [] } })],
+    ['newer-version', fileWith({ data: { version: 4, subscriptions: [], payments: [] } })],
     [
       'invalid-settings',
       fileWith({ settings: { version: 1, settings: { ...settings, currency: 'XYZ' } } }),
     ],
     ['invalid-settings', fileWith({ settings: { version: 1, settings: { currency: 'INR' } } })],
-    ['invalid-data', fileWith({ data: { version: 2, subscriptions: 'no' } })],
+    ['invalid-data', fileWith({ data: { version: 3, subscriptions: 'no' } })],
   ])('rejects %s files', (kind, text) => {
     expect(errorOf(text)?.kind).toBe(kind);
   });
 
   it('rejects the whole file when any record is invalid or inconsistent', () => {
     const data = (subscriptions: unknown[], payments: unknown[]) =>
-      fileWith({ data: { version: 2, subscriptions, payments } });
+      fileWith({ data: { version: 3, subscriptions, payments } });
     expect(errorOf(data([netflix, { ...spotify, amount: 1.5 }], []))).toEqual({
       kind: 'invalid-data',
       problems: expect.objectContaining({ invalidSubscriptions: 1 }),

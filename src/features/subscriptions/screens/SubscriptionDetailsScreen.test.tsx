@@ -5,6 +5,7 @@ import { reminderPermissionStore } from '@/notifications/reminderPermission';
 
 import { DEFAULT_SETTINGS } from '@/config/app.config';
 import { settingsStore } from '@/store/useSettingsStore';
+import { exchangeRateStore } from '@/store/useExchangeRateStore';
 import { subscriptionStore } from '@/store/useSubscriptionStore';
 import { notificationsMock } from '@/test/expoNotificationsMock';
 import { renderWithProviders } from '@/test/render';
@@ -383,5 +384,44 @@ describe('SubscriptionDetailsScreen', () => {
     subscriptionStore.setState({ status: 'loading', subscriptions: [] });
     await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
     expect(screen.getByText('Loading…')).toBeOnTheScreen();
+  });
+});
+
+describe('SubscriptionDetailsScreen — another currency', () => {
+  const initialRates = exchangeRateStore.getState();
+  const withRates = () =>
+    exchangeRateStore.setState({
+      cache: {
+        INR: {
+          table: { base: 'INR', observedOn: '2026-03-04', rates: { USD: 0.0125 } },
+          fetchedAt: new Date().toISOString(),
+        },
+      },
+    });
+  afterEach(() => exchangeRateStore.setState(initialRates, true));
+
+  const cloud = buildSubscription({ id: 'c', name: 'Cloud', currency: 'USD', amount: 1000 });
+  const paidUsd = buildPaidPayment({ id: 'p', subscriptionId: 'c', currency: 'USD', amount: 1000 });
+
+  beforeEach(() => {
+    subscriptionStore.setState({ subscriptions: [cloud], payments: [paidUsd] });
+  });
+
+  it('shows amounts in their own currency with their converted value', async () => {
+    withRates();
+    await renderWithProviders(<SubscriptionDetailsScreen id="c" />);
+    expect(screen.getByText('US$10.00')).toBeOnTheScreen();
+    expect(screen.getByText('≈ ₹800.00')).toBeOnTheScreen();
+    expect(screen.getByText('US$10.00 / month')).toBeOnTheScreen();
+    expect(screen.getAllByText('US$10.00 (≈ ₹800.00)')).toHaveLength(2); // monthly cost + payment
+    expect(screen.getByText('US$120.00 (≈ ₹9,600.00)')).toBeOnTheScreen();
+    expect(screen.getByText('Converted at rates from 4 Mar 2026')).toBeOnTheScreen();
+  });
+
+  it('says when there is no rate, never showing a converted guess', async () => {
+    await renderWithProviders(<SubscriptionDetailsScreen id="c" />);
+    expect(screen.getByText('Not converted: no exchange rate yet')).toBeOnTheScreen();
+    expect(screen.getAllByText('US$10.00').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/≈/)).toBeNull();
   });
 });

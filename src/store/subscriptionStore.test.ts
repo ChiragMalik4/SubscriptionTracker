@@ -23,7 +23,7 @@ function setup(initial: Record<string, string> = {}) {
 }
 
 const stored = (subscriptions: unknown[], payments: unknown[] = []) => ({
-  [SUBSCRIPTIONS_STORAGE_KEY]: JSON.stringify({ version: 2, subscriptions, payments }),
+  [SUBSCRIPTIONS_STORAGE_KEY]: JSON.stringify({ version: 3, subscriptions, payments }),
 });
 
 describe('subscription store — hydration', () => {

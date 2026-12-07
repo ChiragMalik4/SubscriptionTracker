@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { BILLING_CYCLES } from '@/domain/billing/billing';
 import { isIsoDate } from '@/domain/date/isoDate';
+import { SUPPORTED_CURRENCIES } from '@/domain/money/money';
 import {
   SUBSCRIPTION_CATEGORIES,
   SUBSCRIPTION_NAME_MAX_LENGTH,
@@ -20,6 +21,7 @@ export const subscriptionSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1).max(SUBSCRIPTION_NAME_MAX_LENGTH),
   amount: z.int().nonnegative(),
+  currency: z.enum(SUPPORTED_CURRENCIES),
   billingCycle: z.enum(BILLING_CYCLES),
   anchorDate: isoDateSchema,
   category: z.enum(SUBSCRIPTION_CATEGORIES),

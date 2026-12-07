@@ -13,7 +13,18 @@ import {
   SectionHeader,
   Text,
 } from '@/components/ui';
-import { displayDate, displayPeriod, money, monthLabel, relativeDays } from '@/lib/format';
+import {
+  displayDate,
+  displayPeriod,
+  excludedNote,
+  money,
+  moneyIn,
+  monthLabel,
+  ratesNote,
+  relativeDays,
+  totalText,
+} from '@/lib/format';
+import { useConversion } from '@/store/useExchangeRateStore';
 import { useCurrency } from '@/store/useSettingsStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
@@ -34,6 +45,7 @@ export function HomeScreen() {
   const hydrate = useSubscriptionStore((s) => s.hydrate);
   const hasSubscriptions = useSubscriptionStore((s) => s.subscriptions.length > 0);
   const dashboard = useDashboard();
+  const { view: rates, foreign } = useConversion();
 
   function renderContent() {
     if (status === 'idle' || status === 'loading') {
@@ -61,8 +73,19 @@ export function HomeScreen() {
       );
     }
 
-    const { thisMonth, lastMonth, change, trend, upcoming } = dashboard;
+    const { monthlySpend, yearlySpend, thisMonth, lastMonth, change, trend, upcoming } = dashboard;
     const comparedSpan = displayPeriod(lastMonth.start, lastMonth.end);
+    const spendExcluded = excludedNote(monthlySpend);
+    const paidExcluded = excludedNote(thisMonth);
+    let comparison: string;
+    if (change !== null) {
+      comparison = `Successful payments vs ${money(lastMonth.amount, currency)} paid ${comparedSpan}`;
+    } else if (lastMonth.complete && thisMonth.complete) {
+      comparison = `No payments ${comparedSpan} to compare with`;
+    } else {
+      // A change against a partial total would mislead.
+      comparison = `${totalText(lastMonth, currency)} paid ${comparedSpan}; not compared while some amounts can’t be converted`;
+    }
 
     return (
       <>
@@ -71,11 +94,16 @@ export function HomeScreen() {
             Your monthly spend
           </Text>
           <Text variant="display" tabular numberOfLines={1} adjustsFontSizeToFit>
-            {money(dashboard.monthlySpend, currency)}
+            {totalText(monthlySpend, currency)}
           </Text>
           <Text variant="caption" tone="secondary">
-            {`${money(dashboard.yearlySpend, currency)} a year, averaged across billing cycles`}
+            {`${totalText(yearlySpend, currency)} a year, averaged across billing cycles`}
           </Text>
+          {spendExcluded ? (
+            <Text variant="caption" tone="secondary">
+              {spendExcluded}
+            </Text>
+          ) : null}
 
           {/* Recorded successful payments — a different measure from the average above. */}
           <View style={styles.charges}>
@@ -84,17 +112,20 @@ export function HomeScreen() {
                 {`Paid in ${monthLabel(thisMonth.start)} so far`}
               </Text>
               <Text variant="h3" tabular>
-                {money(thisMonth.amount, currency)}
+                {totalText(thisMonth, currency)}
               </Text>
               {change !== null ? (
                 <ChangeBadge change={change} comparedWith="the same days last month" />
               ) : null}
             </View>
             <Text variant="caption" tone="secondary">
-              {change !== null
-                ? `Successful payments vs ${money(lastMonth.amount, currency)} paid ${comparedSpan}`
-                : `No payments ${comparedSpan} to compare with`}
+              {comparison}
             </Text>
+            {paidExcluded ? (
+              <Text variant="caption" tone="secondary">
+                {paidExcluded}
+              </Text>
+            ) : null}
           </View>
           <View style={styles.chart}>
             <BarChart
@@ -103,6 +134,11 @@ export function HomeScreen() {
               showLabels={false}
             />
           </View>
+          {foreign.length > 0 ? (
+            <Text variant="caption" tone="secondary" style={styles.ratesNote}>
+              {ratesNote(rates)}
+            </Text>
+          ) : null}
         </Card>
 
         <View style={styles.stats}>
@@ -114,7 +150,7 @@ export function HomeScreen() {
           <StatCard
             icon="wallet-outline"
             label="Monthly spend"
-            value={money(dashboard.monthlySpend, currency)}
+            value={totalText(monthlySpend, currency)}
           />
         </View>
 
@@ -126,20 +162,30 @@ export function HomeScreen() {
           />
           <Card padding={upcoming.length > 0 ? 'none' : 'default'}>
             {upcoming.length > 0 ? (
-              upcoming.map(({ subscription, dueDate, daysUntil, overdue }, index) => (
+              upcoming.map(({ subscription, dueDate, daysUntil, overdue, converted }, index) => (
                 <ListItem
                   key={subscription.id}
                   divider={index > 0}
                   leading={<Avatar name={subscription.name} />}
                   title={subscription.name}
-                  caption={
+                  caption={[
                     overdue
                       ? `Overdue since ${displayDate(dueDate)}`
-                      : `Renews ${relativeDays(daysUntil)}`
-                  }
+                      : `Renews ${relativeDays(daysUntil)}`,
+                    // Converted rows also show the price they are charged in.
+                    subscription.currency !== currency
+                      ? converted !== null
+                        ? moneyIn(subscription.amount, subscription.currency, currency)
+                        : 'not converted'
+                      : null,
+                  ]
+                    .filter((part) => part !== null)
+                    .join(' · ')}
                   trailing={
                     <Text variant="h3" tabular>
-                      {money(subscription.amount, currency)}
+                      {converted !== null
+                        ? money(converted, currency)
+                        : moneyIn(subscription.amount, subscription.currency, currency)}
                     </Text>
                   }
                   onPress={() =>
@@ -190,6 +236,9 @@ const createStyles = (theme: Theme) =>
     },
     chart: {
       marginTop: theme.spacing.md,
+    },
+    ratesNote: {
+      marginTop: theme.spacing.sm,
     },
     stats: {
       flexDirection: 'row',

@@ -2,6 +2,7 @@ import { act, fireEvent, screen } from '@testing-library/react-native';
 
 import { asyncKeyValueStorage } from '@/data/storage/asyncKeyValueStorage';
 import { SUBSCRIPTIONS_STORAGE_KEY } from '@/data/subscriptions/subscriptionRepository';
+import { exchangeRateStore } from '@/store/useExchangeRateStore';
 import { subscriptionStore } from '@/store/useSubscriptionStore';
 import { buildFailedPayment, buildPaidPayment } from '@/test/paymentFixtures';
 import { renderWithProviders } from '@/test/render';
@@ -173,7 +174,7 @@ describe('InsightsScreen', () => {
     // Through the real store and repository (device storage mocked), as in the app.
     await asyncKeyValueStorage.setItem(
       SUBSCRIPTIONS_STORAGE_KEY,
-      JSON.stringify({ version: 2, subscriptions, payments }),
+      JSON.stringify({ version: 3, subscriptions, payments }),
     );
     await subscriptionStore.getState().hydrate();
     await renderWithProviders(<InsightsScreen />);
@@ -199,5 +200,63 @@ describe('InsightsScreen', () => {
     await fireEvent.press(screen.getByRole('button', { name: '12 months' }));
     expect(screen.getByText('₹2,617.00')).toBeOnTheScreen();
     expect(screen.getByText('Entertainment')).toBeOnTheScreen();
+  });
+
+  describe('with payments in another currency', () => {
+    const initialRates = exchangeRateStore.getState();
+    const withRates = () =>
+      exchangeRateStore.setState({
+        cache: {
+          INR: {
+            table: { base: 'INR', observedOn: '2026-03-04', rates: { USD: 0.0125 } },
+            fetchedAt: new Date().toISOString(),
+          },
+        },
+      });
+    afterEach(() => exchangeRateStore.setState(initialRates, true));
+    const cloud = buildSubscription({ id: 'cloud', name: 'Cloud', currency: 'USD', amount: 1000 });
+    const mixed = [
+      buildPaidPayment({
+        id: 'n-mar',
+        subscriptionId: 'netflix',
+        paidOn: '2026-03-02',
+        amount: 64900,
+      }),
+      buildPaidPayment({
+        id: 'c-mar',
+        subscriptionId: 'cloud',
+        currency: 'USD',
+        category: 'cloud',
+        paidOn: '2026-03-03',
+        amount: 1000,
+      }),
+      buildPaidPayment({
+        id: 'n-feb',
+        subscriptionId: 'netflix',
+        paidOn: '2026-02-02',
+        amount: 64900,
+      }),
+    ];
+
+    it('converts past payments at the latest rates and shows their date', async () => {
+      withRates();
+      setStore({ status: 'ready', subscriptions: [netflix, cloud], payments: mixed });
+      await renderWithProviders(<InsightsScreen />);
+      expect(screen.getByText('₹1,449.00')).toBeOnTheScreen();
+      expect(screen.getByText('Converted at rates from 4 Mar 2026')).toBeOnTheScreen();
+      expect(screen.getByLabelText(/Up 123%/)).toBeOnTheScreen();
+    });
+
+    it('shows a partial total with the excluded amount, and no change or shares', async () => {
+      setStore({ status: 'ready', subscriptions: [netflix, cloud], payments: mixed });
+      await renderWithProviders(<InsightsScreen />);
+      expect(screen.getAllByText('₹649.00').length).toBeGreaterThan(0);
+      expect(
+        screen.getAllByText('Excludes US$10.00 — no exchange rate yet').length,
+      ).toBeGreaterThan(0);
+      expect(screen.queryByLabelText(/from the same days last month/)).toBeNull();
+      expect(screen.queryByText(/%$/)).toBeNull();
+      expect(screen.getByText('No exchange rates yet')).toBeOnTheScreen();
+    });
   });
 });

@@ -16,6 +16,7 @@ import {
   type PreparedExport,
   readBackup,
 } from '@/store/dataManagement';
+import { exchangeRateStore } from '@/store/useExchangeRateStore';
 import { settingsStore } from '@/store/useSettingsStore';
 import { subscriptionStore } from '@/store/useSubscriptionStore';
 
@@ -26,6 +27,7 @@ export type DataAction = 'export' | 'import' | 'clear';
 const appDeps: DataManagementDeps = {
   subscriptions: subscriptionStore,
   settings: settingsStore,
+  exchangeRates: exchangeRateStore,
   clearNotifications: clearReminderNotifications,
   now: () => new Date(),
 };

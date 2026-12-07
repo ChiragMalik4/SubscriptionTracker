@@ -22,6 +22,16 @@ const FILE_PACKAGES = {
   message: 'Use the backup files adapter (features/settings/backupFiles.ts) for device files.',
 };
 
+// Network access: only the exchange-rate client (src/data/exchangeRates/frankfurterClient.ts).
+const NETWORK_MESSAGE = 'Only data/exchangeRates/frankfurterClient.ts may make network requests.';
+const NETWORK_GLOBALS = ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource'].map((name) => ({
+  name,
+  message: NETWORK_MESSAGE,
+}));
+const NETWORK_PROPERTIES = ['globalThis', 'window', 'global', 'self'].flatMap((object) =>
+  NETWORK_GLOBALS.map(({ name }) => ({ object, property: name, message: NETWORK_MESSAGE })),
+);
+
 const UI_LAYERS = ['@/app/*', '@/features/*', '@/components/*', '@/theme/*', '@/theme'];
 
 module.exports = defineConfig([
@@ -42,6 +52,15 @@ module.exports = defineConfig([
         'error',
         { patterns: [STORAGE_PACKAGES, NOTIFICATION_PACKAGES, FILE_PACKAGES] },
       ],
+    },
+  },
+  {
+    // The app talks to the network in exactly one place.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/data/exchangeRates/frankfurterClient.ts'],
+    rules: {
+      'no-restricted-globals': ['error', ...NETWORK_GLOBALS],
+      'no-restricted-properties': ['error', ...NETWORK_PROPERTIES],
     },
   },
   {

@@ -1,10 +1,12 @@
 import { migrate } from '@/data/persistence/migrate';
+import { buildFailedPayment, buildPaidPayment } from '@/test/paymentFixtures';
 import { buildSubscription } from '@/test/subscriptionFixtures';
 
 import {
   createSubscriptionMigrations,
   SUBSCRIPTIONS_DATA_VERSION,
   upgradeV1ToV2,
+  upgradeV2ToV3,
 } from './subscriptionMigrations';
 
 /** A v1 record: no `paymentsTrackedFrom`. */
@@ -14,8 +16,8 @@ function v1Record(overrides: Record<string, unknown> = {}) {
 }
 
 describe('subscription migrations', () => {
-  it('is at version 2', () => {
-    expect(SUBSCRIPTIONS_DATA_VERSION).toBe(2);
+  it('is at version 3', () => {
+    expect(SUBSCRIPTIONS_DATA_VERSION).toBe(3);
   });
 
   describe('v1 → v2', () => {
@@ -58,6 +60,54 @@ describe('subscription migrations', () => {
       const migrations = createSubscriptionMigrations({ today });
       const result = migrate({ version: 1, subscriptions: [] }, 1, 2, migrations);
       expect(result).toEqual({ version: 2, subscriptions: [], payments: [] });
+    });
+  });
+
+  describe('v2 → v3', () => {
+    const { currency: _s, ...v2Subscription } = buildSubscription({ id: 's', amount: 129900 });
+    const { currency: _p, ...v2Payment } = buildPaidPayment({ subscriptionId: 's', amount: 99900 });
+    const { currency: _f, ...v2Failed } = buildFailedPayment({ id: 'f', subscriptionId: 's' });
+
+    it('marks every subscription and payment as INR without touching amounts', () => {
+      const result = upgradeV2ToV3({
+        version: 2,
+        subscriptions: [v2Subscription],
+        payments: [v2Payment, v2Failed],
+      });
+      expect(result).toEqual({
+        version: 3,
+        subscriptions: [{ ...v2Subscription, currency: 'INR' }],
+        payments: [
+          { ...v2Payment, currency: 'INR' },
+          { ...v2Failed, currency: 'INR' },
+        ],
+      });
+    });
+
+    it('leaves records that already name a currency, and malformed ones, as they are', () => {
+      const tagged = { ...v2Subscription, currency: 'USD' };
+      const result = upgradeV2ToV3({
+        version: 2,
+        subscriptions: [tagged, 42, null],
+        payments: ['x'],
+      });
+      expect(result.subscriptions).toEqual([tagged, 42, null]);
+      expect(result.payments).toEqual(['x']);
+    });
+
+    it('rejects an envelope without both record lists', () => {
+      expect(() => upgradeV2ToV3({ version: 2, subscriptions: [] })).toThrow();
+    });
+
+    it('upgrades v1 data all the way through the runner', () => {
+      const migrations = createSubscriptionMigrations({ today: '2026-03-05' });
+      const { paymentsTrackedFrom: _t, currency: _c, ...v1 } = buildSubscription({ id: 'old' });
+      const result = migrate({ version: 1, subscriptions: [v1] }, 1, 3, migrations);
+      expect(result).toEqual({
+        version: 3,
+        subscriptions: [{ ...v1, paymentsTrackedFrom: '2026-03-07', currency: 'INR' }],
+        payments: [],
+      });
     });
   });
 });

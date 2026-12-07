@@ -8,6 +8,7 @@ import { describeDatasetProblems } from '@/data/subscriptions/dataset';
 import { type ExportExclusions, hasExclusions } from '@/data/subscriptions/subscriptionRepository';
 import { toIsoDate } from '@/domain/date/isoDate';
 
+import { type ExchangeRateStore } from './exchangeRateStore';
 import { type RecoveryCopy, type SettingsState, type SettingsStore } from './settingsStore';
 import { type SubscriptionStore } from './subscriptionStore';
 
@@ -20,6 +21,8 @@ export { MAX_BACKUP_BYTES, type ParsedBackup } from '@/data/backup/backupFile';
 export type DataManagementDeps = {
   subscriptions: SubscriptionStore;
   settings: SettingsStore;
+  /** Cached exchange rates: never in backups, deleted by Clear All. */
+  exchangeRates: ExchangeRateStore;
   /** Removes SubTrack's scheduled and delivered reminders. */
   clearNotifications: () => Promise<void>;
   now: () => Date;
@@ -205,11 +208,12 @@ export async function importBackup(deps: DataManagementDeps, backup: ParsedBacku
   }
 }
 
-export type ClearStep = 'subscriptions' | 'settings' | 'notifications';
+export type ClearStep = 'subscriptions' | 'settings' | 'exchangeRates' | 'notifications';
 
 export const CLEAR_STEP_LABELS: Record<ClearStep, string> = {
   subscriptions: 'subscriptions, payment history and recovery copies',
   settings: 'settings',
+  exchangeRates: 'saved exchange rates',
   notifications: 'scheduled payment reminders',
 };
 
@@ -223,7 +227,7 @@ export class ClearAllError extends Error {
 
 /**
  * Deletes all SubTrack data on the device: subscriptions and payments with every recovery copy,
- * settings, and SubTrack's notifications (other notifications are never touched; skipped, and
+ * settings, cached exchange rates, and SubTrack's notifications (other notifications are never touched; skipped, and
  * reported, while subscriptions remain). Every other step is attempted; resolves only if all succeeded, otherwise rejects with the steps that failed. The
  * stores reload from storage after a failure, so the app shows what is actually left.
  */
@@ -239,6 +243,7 @@ export async function clearAllData(deps: DataManagementDeps): Promise<void> {
   };
   await attempt('subscriptions', () => deps.subscriptions.getState().clearAll());
   await attempt('settings', () => deps.settings.getState().clear());
+  await attempt('exchangeRates', () => deps.exchangeRates.getState().clear());
   if (failed.includes('subscriptions')) {
     // Subscriptions are still stored: their reminders stay too (and are reported as not deleted).
     failed.push('notifications');

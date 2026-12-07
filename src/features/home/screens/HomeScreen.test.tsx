@@ -1,5 +1,6 @@
 import { fireEvent, screen } from '@testing-library/react-native';
 
+import { exchangeRateStore } from '@/store/useExchangeRateStore';
 import { subscriptionStore } from '@/store/useSubscriptionStore';
 import { buildFailedPayment, buildPaidPayment } from '@/test/paymentFixtures';
 import { renderWithProviders } from '@/test/render';
@@ -157,5 +158,58 @@ describe('HomeScreen', () => {
 
     expect(screen.getByText('Overdue since 7 Jan 2026')).toBeOnTheScreen();
     expect(screen.getAllByText('Netflix')).toHaveLength(1);
+  });
+
+  describe('with subscriptions in another currency', () => {
+    const cloud = buildSubscription({
+      id: 'cloud',
+      name: 'Cloud',
+      currency: 'USD',
+      amount: 1000,
+      anchorDate: '2026-03-10',
+      paymentsTrackedFrom: '2026-03-10',
+    });
+    const initialRates = exchangeRateStore.getState();
+    const withRates = () =>
+      exchangeRateStore.setState({
+        cache: {
+          INR: {
+            table: { base: 'INR', observedOn: '2026-03-04', rates: { USD: 0.0125 } },
+            fetchedAt: new Date().toISOString(),
+          },
+        },
+      });
+
+    afterEach(() => exchangeRateStore.setState(initialRates, true));
+
+    it('converts them into the display currency and says which rates were used', async () => {
+      withRates();
+      setStore({ status: 'ready', subscriptions: [netflix, cloud], payments: [] });
+      await renderWithProviders(<HomeScreen />);
+
+      // ₹649 + US$10.00 at 0.0125 (₹800).
+      expect(screen.getAllByText('₹1,449.00')).toHaveLength(2);
+      expect(screen.getByText('Converted at rates from 4 Mar 2026')).toBeOnTheScreen();
+      expect(screen.getByText('₹800.00')).toBeOnTheScreen();
+      expect(screen.getByText('Renews in 5 days · US$10.00')).toBeOnTheScreen();
+    });
+
+    it('never shows an unconverted amount as rupees: it is listed as excluded', async () => {
+      setStore({ status: 'ready', subscriptions: [netflix, cloud], payments: [] });
+      await renderWithProviders(<HomeScreen />);
+
+      expect(screen.getAllByText('₹649.00').length).toBeGreaterThan(0);
+      expect(screen.getByText('Excludes US$10.00 — no exchange rate yet')).toBeOnTheScreen();
+      expect(screen.getByText('No exchange rates yet')).toBeOnTheScreen();
+      expect(screen.getByText('US$10.00')).toBeOnTheScreen();
+      expect(screen.getByText('Renews in 5 days · not converted')).toBeOnTheScreen();
+      expect(screen.queryByText('₹10.00')).toBeNull();
+    });
+
+    it('shows nothing about rates when every amount is in the display currency', async () => {
+      setStore({ status: 'ready', subscriptions, payments });
+      await renderWithProviders(<HomeScreen />);
+      expect(screen.queryByText(/exchange rate|Converted at rates/)).toBeNull();
+    });
   });
 });

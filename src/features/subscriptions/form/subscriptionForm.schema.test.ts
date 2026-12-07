@@ -10,6 +10,7 @@ import {
 const valid: SubscriptionFormValues = {
   name: '  Netflix ',
   amount: '649',
+  currency: 'INR',
   billingCycle: 'monthly',
   anchorDate: '2026-04-07',
   category: 'entertainment',
@@ -24,6 +25,7 @@ describe('validateSubscriptionForm', () => {
       input: {
         name: 'Netflix',
         amount: 149950,
+        currency: 'INR',
         billingCycle: 'monthly',
         anchorDate: '2026-04-07',
         category: 'entertainment',
@@ -64,10 +66,11 @@ describe('validateSubscriptionForm', () => {
 });
 
 describe('form value helpers', () => {
-  it('starts a new form on today with monthly billing', () => {
-    expect(createEmptyFormValues('2026-04-07')).toMatchObject({
+  it('starts a new form on today with monthly billing in the display currency', () => {
+    expect(createEmptyFormValues('2026-04-07', 'USD')).toMatchObject({
       name: '',
       amount: '',
+      currency: 'USD',
       billingCycle: 'monthly',
       anchorDate: '2026-04-07',
       status: 'active',
@@ -77,7 +80,7 @@ describe('form value helpers', () => {
   it('round-trips an existing subscription through the form', () => {
     const subscription = buildSubscription({ amount: 149950, notes: 'Shared' });
     const values = toFormValues(subscription);
-    expect(values).toMatchObject({ amount: '1499.50', notes: 'Shared' });
+    expect(values).toMatchObject({ amount: '1499.50', currency: 'INR', notes: 'Shared' });
 
     const {
       id: _id,

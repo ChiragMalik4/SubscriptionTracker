@@ -17,13 +17,15 @@ import {
   Text,
 } from '@/components/ui';
 import { BILLING_CYCLE_LABELS, normalizeCost } from '@/domain/billing/billing';
+import { convertAmount } from '@/domain/money/exchange';
 import { daysBetween } from '@/domain/date/isoDate';
 import { paymentDate } from '@/domain/payment/payment';
 import { type Payment } from '@/domain/payment/payment.types';
 import { nextDueDate } from '@/domain/payment/paymentSchedule';
 import { CATEGORY_LABELS } from '@/domain/subscription/subscription';
-import { displayDate, money, relativeDays } from '@/lib/format';
+import { displayDate, money, moneyIn, ratesNote, relativeDays } from '@/lib/format';
 import { useToday } from '@/lib/hooks/useToday';
+import { useConversion } from '@/store/useExchangeRateStore';
 import { useCurrency } from '@/store/useSettingsStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
@@ -31,7 +33,7 @@ import { type Theme, useThemedStyles } from '@/theme';
 import { ReminderStatus } from '../components/ReminderStatus';
 import { usePayments } from '../hooks/usePayments';
 import { useSubscription } from '../hooks/useSubscription';
-import { pricePerCycle } from '../labels';
+import { approximately, convertedCost, pricePerCycle } from '../labels';
 
 const STACK_EDGES: readonly Edge[] = ['left', 'right', 'bottom'];
 
@@ -40,6 +42,7 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
   const styles = useThemedStyles(createStyles);
   const today = useToday();
   const currency = useCurrency();
+  const { conversion, view: rates } = useConversion();
   const { subscription, isLoading } = useSubscription(id);
   const updateSubscription = useSubscriptionStore((s) => s.updateSubscription);
   const removeSubscription = useSubscriptionStore((s) => s.removeSubscription);
@@ -72,6 +75,14 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
   }
 
   const { name, amount, billingCycle, anchorDate, category, status, notes } = subscription;
+  const own = subscription.currency;
+  const monthly = convertedCost(subscription, 'month', conversion);
+  const yearly = convertedCost(subscription, 'year', conversion);
+  // Amounts here are in the subscription's (or payment's) own currency; other currencies also
+  // show their value in the display currency.
+  const involvesConversion =
+    own !== currency || history.some((payment) => payment.currency !== currency);
+  const convertedPrice = convertAmount(amount, own, conversion);
   const isActive = status === 'active';
   // Next unpaid occurrence (null when cancelled). Recording a payment moves it on.
   const nextDue = nextDueDate(subscription, payments);
@@ -169,8 +180,15 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
           {`${BILLING_CYCLE_LABELS[billingCycle]} price`}
         </Text>
         <Text variant="display" tabular numberOfLines={1} adjustsFontSizeToFit>
-          {money(amount, currency)}
+          {moneyIn(amount, own, currency)}
         </Text>
+        {own !== currency ? (
+          <Text variant="bodySmall" tone="secondary">
+            {convertedPrice !== null
+              ? `≈ ${money(convertedPrice, currency)}`
+              : 'Not converted: no exchange rate yet'}
+          </Text>
+        ) : null}
         {nextDue !== null ? (
           <Text variant="bodySmall" tone={daysUntilDue < 0 ? 'danger' : 'secondary'}>
             {daysUntilDue < 0
@@ -181,17 +199,23 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
       </Card>
 
       <Card padding="none">
-        <ListItem title="Billing" subtitle={pricePerCycle(amount, billingCycle, currency)} />
+        <ListItem title="Billing" subtitle={pricePerCycle(amount, billingCycle, own, currency)} />
         <ListItem divider title="First billing date" subtitle={displayDate(anchorDate)} />
         <ListItem
           divider
           title="Monthly cost"
-          subtitle={money(normalizeCost(amount, billingCycle, 'month'), currency)}
+          subtitle={
+            moneyIn(normalizeCost(amount, billingCycle, 'month'), own, currency) +
+            approximately(monthly, own, currency)
+          }
         />
         <ListItem
           divider
           title="Yearly cost"
-          subtitle={money(normalizeCost(amount, billingCycle, 'year'), currency)}
+          subtitle={
+            moneyIn(normalizeCost(amount, billingCycle, 'year'), own, currency) +
+            approximately(yearly, own, currency)
+          }
         />
         {notes ? <ListItem divider title="Notes" subtitle={notes} /> : null}
       </Card>
@@ -204,7 +228,14 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
               <ListItem
                 key={payment.id}
                 divider={index > 0}
-                title={money(payment.amount, currency)}
+                title={
+                  moneyIn(payment.amount, payment.currency, currency) +
+                  approximately(
+                    convertAmount(payment.amount, payment.currency, conversion),
+                    payment.currency,
+                    currency,
+                  )
+                }
                 subtitle={
                   payment.status === 'paid'
                     ? `Paid ${displayDate(paymentDate(payment))}`
@@ -235,6 +266,11 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
             </Text>
           )}
         </Card>
+        {involvesConversion ? (
+          <Text variant="caption" tone="secondary" style={styles.ratesNote}>
+            {ratesNote(rates)}
+          </Text>
+        ) : null}
       </View>
 
       {isActive ? (
@@ -299,6 +335,9 @@ const createStyles = (theme: Theme) =>
     },
     actions: {
       gap: theme.spacing.md,
+    },
+    ratesNote: {
+      marginTop: theme.spacing.sm,
     },
     paymentTrailing: {
       flexDirection: 'row',

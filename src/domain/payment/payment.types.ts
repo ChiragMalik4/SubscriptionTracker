@@ -1,5 +1,5 @@
 import { type IsoDate } from '@/domain/date/isoDate';
-import { type MinorUnits } from '@/domain/money/money';
+import { type CurrencyCode, type MinorUnits } from '@/domain/money/money';
 import { type SubscriptionCategory } from '@/domain/subscription/subscription';
 
 /**
@@ -17,8 +17,10 @@ export type Payment = {
   subscriptionId: string;
   /** The billing occurrence this attempt is for: a date on the subscription's schedule. */
   dueDate: IsoDate;
-  /** Amount paid or attempted, in minor units — a snapshot, not the current price. */
+  /** Amount paid or attempted, in minor units of `currency` — a snapshot, not the current price. */
   amount: MinorUnits;
+  /** Currency of `amount`: the subscription's when recorded (kept if the subscription changes). */
+  currency: CurrencyCode;
   /** Subscription name and category when recorded (survive renames, recategorising, deletion). */
   subscriptionName: string;
   category: SubscriptionCategory;

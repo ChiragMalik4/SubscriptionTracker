@@ -1,5 +1,6 @@
 import { act, fireEvent, screen } from '@testing-library/react-native';
 
+import { exchangeRateStore } from '@/store/useExchangeRateStore';
 import { subscriptionStore } from '@/store/useSubscriptionStore';
 import { renderWithProviders } from '@/test/render';
 import { buildPaidPayment } from '@/test/paymentFixtures';
@@ -270,5 +271,57 @@ describe('SubscriptionsScreen', () => {
     setStore({ status: 'ready', loadIssues: [{ kind: 'corrupted' }] });
     await renderWithProviders(<SubscriptionsScreen />);
     expect(screen.getByText(/Some saved data couldn.t be read/)).toBeOnTheScreen();
+  });
+});
+
+describe('SubscriptionsScreen — prices in other currencies', () => {
+  const initialRates = exchangeRateStore.getState();
+  const withRates = () =>
+    exchangeRateStore.setState({
+      cache: {
+        INR: {
+          table: { base: 'INR', observedOn: '2026-03-04', rates: { USD: 0.0125 } },
+          fetchedAt: new Date().toISOString(),
+        },
+      },
+    });
+  afterEach(() => exchangeRateStore.setState(initialRates, true));
+
+  // Cloud: US$10.00 a month (₹800.00 at 0.0125), next due 10 Mar. Netflix: ₹649.00, 7 Mar.
+  const cloud = buildSubscription({
+    id: 'c',
+    name: 'Cloud',
+    currency: 'USD',
+    amount: 1000,
+    anchorDate: '2026-03-10',
+    paymentsTrackedFrom: '2026-03-10',
+  });
+  const netflix = buildSubscription({
+    id: 'n',
+    name: 'Netflix',
+    anchorDate: '2026-03-07',
+    paymentsTrackedFrom: '2026-03-07',
+  });
+
+  it('shows the converted price first and the price as charged underneath', async () => {
+    withRates();
+    setStore({ status: 'ready', subscriptions: [cloud, netflix] });
+    await renderWithProviders(<SubscriptionsScreen />);
+
+    expect(screen.getByText('₹800.00 / month')).toBeOnTheScreen();
+    expect(screen.getByText('US$10.00 / month · Next: 10 Mar 2026')).toBeOnTheScreen();
+    // Display-currency rows are unchanged.
+    expect(screen.getByText('₹649.00 / month')).toBeOnTheScreen();
+    expect(screen.getByText('Next: 7 Mar 2026')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: /Cloud/ })).toBeOnTheScreen();
+  });
+
+  it('keeps the original price when there is no rate, never with the display symbol', async () => {
+    setStore({ status: 'ready', subscriptions: [cloud] });
+    await renderWithProviders(<SubscriptionsScreen />);
+
+    expect(screen.getByText('US$10.00 / month')).toBeOnTheScreen();
+    expect(screen.getByText('Not converted · Next: 10 Mar 2026')).toBeOnTheScreen();
+    expect(screen.queryByText(/₹/)).toBeNull();
   });
 });

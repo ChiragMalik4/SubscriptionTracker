@@ -1,13 +1,15 @@
 import { type BillingCycle } from '@/domain/billing/billing';
 import { type IsoDate } from '@/domain/date/isoDate';
-import { type MinorUnits } from '@/domain/money/money';
+import { type CurrencyCode, type MinorUnits } from '@/domain/money/money';
 import { type SubscriptionCategory, type SubscriptionStatus } from './subscription';
 
 export type Subscription = {
   id: string;
   name: string;
-  /** Price per billing cycle, in minor units (paise). */
+  /** Price per billing cycle, in minor units of `currency`. */
   amount: MinorUnits;
+  /** The currency the subscription is billed in (never converted when stored). */
+  currency: CurrencyCode;
   billingCycle: BillingCycle;
   /**
    * A known billing date (usually the first charge). Every other billing date — including the

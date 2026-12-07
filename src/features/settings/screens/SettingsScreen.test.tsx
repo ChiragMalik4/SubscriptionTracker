@@ -3,6 +3,7 @@ import { Alert, type AlertButton } from 'react-native';
 
 import { DEFAULT_SETTINGS } from '@/config/app.config';
 import { reminderPermissionStore } from '@/notifications/reminderPermission';
+import { exchangeRateStore } from '@/store/useExchangeRateStore';
 import { settingsStore } from '@/store/useSettingsStore';
 import { subscriptionStore } from '@/store/useSubscriptionStore';
 import { notificationsMock } from '@/test/expoNotificationsMock';
@@ -64,14 +65,70 @@ beforeEach(async () => {
 afterEach(() => alert.mockRestore());
 
 describe('SettingsScreen — preferences', () => {
-  it('changes the display currency without converting amounts, and says so', async () => {
+  it('changes the display currency, saying that saved amounts never change', async () => {
     await renderWithProviders(<SettingsScreen />);
     expect(screen.getByText('INR (₹)')).toBeOnTheScreen();
-    expect(screen.getByText('Amounts aren’t converted.')).toBeOnTheScreen();
+    expect(screen.getByText(/saved amounts never change/)).toBeOnTheScreen();
+    // A single currency needs no rates: no refresh, nothing sent.
+    expect(
+      screen.getByText('Everything is in INR, so no exchange rates are needed.'),
+    ).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: 'Refresh rates' })).not.toBeOnTheScreen();
 
     await fireEvent.press(screen.getByRole('button', { name: 'USD' }));
     await waitFor(() => expect(settingsStore.getState().settings.currency).toBe('USD'));
     expect(screen.getByText('USD ($)')).toBeOnTheScreen();
+  });
+
+  describe('exchange rates', () => {
+    const usd = buildSubscription({ id: 'u', name: 'Cloud', currency: 'USD', amount: 1299 });
+    const initialRates = exchangeRateStore.getState();
+    const ensureRates = jest.fn();
+
+    beforeEach(() => {
+      subscriptionStore.setState({ subscriptions: [netflix, usd] });
+      exchangeRateStore.setState({
+        ...initialRates,
+        status: 'ready',
+        cache: {
+          INR: {
+            table: { base: 'INR', observedOn: '2026-12-05', rates: { USD: 0.012 } },
+            fetchedAt: new Date().toISOString(),
+          },
+        },
+        failures: {},
+        refreshing: {},
+        ensureRates,
+      });
+    });
+
+    afterEach(() => exchangeRateStore.setState(initialRates, true));
+
+    it('shows the rate date, refreshes on request and says what is sent', async () => {
+      ensureRates.mockResolvedValue('updated');
+      await renderWithProviders(<SettingsScreen />);
+      expect(screen.getByText('Converted at rates from 5 Dec 2026')).toBeOnTheScreen();
+      expect(screen.getByText(/Only currency codes are sent/)).toBeOnTheScreen();
+
+      await fireEvent.press(screen.getByRole('button', { name: 'Refresh rates' }));
+      expect(ensureRates).toHaveBeenCalledWith('INR', ['USD'], { force: true });
+      expect(screen.queryByText(/Couldn’t get exchange rates/)).not.toBeOnTheScreen();
+    });
+
+    it('says when rates couldn’t be refreshed and shows the offline state', async () => {
+      ensureRates.mockImplementation(async () => {
+        exchangeRateStore.setState({
+          failures: { INR: { at: new Date().toISOString(), kind: 'network' } },
+        });
+        return 'failed';
+      });
+      await renderWithProviders(<SettingsScreen />);
+      await fireEvent.press(screen.getByRole('button', { name: 'Refresh rates' }));
+      expect(
+        screen.getByText('Couldn’t get exchange rates. Check your connection and try again.'),
+      ).toBeOnTheScreen();
+      expect(screen.getByText('Converted at rates from 5 Dec 2026 · offline')).toBeOnTheScreen();
+    });
   });
 
   it('saves the appearance', async () => {
@@ -174,7 +231,7 @@ describe('SettingsScreen — backup and data', () => {
       formatVersion: 1,
       exportedAt: '2026-03-31T12:00:00.000Z',
       settings: { version: 1, settings: { currency: 'EUR', theme: 'dark', reminderDaysBefore: 3 } },
-      data: { version: 2, subscriptions: [{ ...netflix, id: 'x', name: 'Disney+' }], payments: [] },
+      data: { version: 3, subscriptions: [{ ...netflix, id: 'x', name: 'Disney+' }], payments: [] },
     });
     mockFiles.pick.mockResolvedValue({ kind: 'file', name: 'b.json', text: backup });
     await renderWithProviders(<SettingsScreen />);

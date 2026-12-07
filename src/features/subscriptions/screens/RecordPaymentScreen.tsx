@@ -16,12 +16,11 @@ import {
   TextField,
 } from '@/components/ui';
 import { type IsoDate, isIsoDate, toIsoDate, toLocalDate } from '@/domain/date/isoDate';
-import { currencySymbol } from '@/domain/money/money';
 import { PAYMENT_NOTE_MAX_LENGTH } from '@/domain/payment/payment';
 import { type PaymentDraft } from '@/domain/payment/payment.types';
 import { payableOccurrences } from '@/domain/payment/paymentSchedule';
 import { type Subscription } from '@/domain/subscription/subscription.types';
-import { displayDate } from '@/lib/format';
+import { displayDate, symbolIn } from '@/lib/format';
 import { useToday } from '@/lib/hooks/useToday';
 import { useCurrency } from '@/store/useSettingsStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
@@ -95,7 +94,8 @@ function PaymentForm({ subscription, occurrences, today, onSaved }: PaymentFormP
   const headerHeight = useHeaderHeight();
   const noteScroll = useScrollIntoViewOnFocus({ margin: theme.spacing.lg });
   const recordPayment = useSubscriptionStore((s) => s.recordPayment);
-  const symbol = currencySymbol(useCurrency());
+  // Payments are recorded in the subscription's own currency.
+  const symbol = symbolIn(subscription.currency, useCurrency());
 
   const [values, setValues] = useState<PaymentFormValues>(() =>
     // `occurrences` is never empty here (the screen shows an empty state instead).

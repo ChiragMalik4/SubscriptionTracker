@@ -28,7 +28,7 @@ const paid = buildPaidPayment({ id: 'p1', subscriptionId: 'n', dueDate: '2026-01
 const failed = buildFailedPayment({ id: 'p2', subscriptionId: 's', dueDate: '2026-01-20' });
 
 const envelope = (subscriptions: unknown[], payments: unknown[] = []) =>
-  JSON.stringify({ version: 2, subscriptions, payments });
+  JSON.stringify({ version: 3, subscriptions, payments });
 
 function setup(
   initial: Record<string, string> = {},
@@ -408,6 +408,7 @@ describe('subscription repository — clear all', () => {
       SUBSCRIPTIONS_STORAGE_KEY,
       SUBSCRIPTIONS_BACKUP_KEY,
       migrationBackupKey(1),
+      migrationBackupKey(2),
       'subtrack/subscriptions/backup-before-import-1',
       'subtrack/subscriptions/backup-before-import-2',
       'subtrack/subscriptions/backup-before-import-3',

@@ -4,9 +4,10 @@
  */
 
 /**
- * ISO 4217 codes the app can display. All use 2 minor-unit digits and a '.' decimal separator in
+ * ISO 4217 codes the app supports. All use 2 minor-unit digits and a '.' decimal separator in
  * their formatting locale, so stored amounts and `parseMoneyInput` work unchanged for every one.
- * The currency is a display setting only: amounts are never converted.
+ * Every subscription and payment stores its own currency; the display currency setting only
+ * changes how totals are shown (converted with `exchange.ts`), never a stored amount.
  */
 export const SUPPORTED_CURRENCIES = [
   'INR',

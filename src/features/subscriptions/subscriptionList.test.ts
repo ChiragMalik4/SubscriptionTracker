@@ -1,8 +1,12 @@
 import { buildPaidPayment } from '@/test/paymentFixtures';
 import { buildSubscription } from '@/test/subscriptionFixtures';
 
+import { type Conversion } from '@/domain/money/exchange';
+import { type Payment } from '@/domain/payment/payment.types';
+import { type Subscription } from '@/domain/subscription/subscription.types';
+
 import {
-  buildSubscriptionList,
+  buildSubscriptionList as buildWithConversion,
   DEFAULT_LIST_QUERY,
   hasPanelSettings,
   isFilteredQuery,
@@ -30,6 +34,14 @@ const adobe = buildSubscription({
 });
 const zoom = buildSubscription({ id: 'z', name: 'Zoom', status: 'cancelled', amount: 1300 });
 const all = [zoom, netflix, adobe, spotify];
+
+const INR: Conversion = { to: 'INR', rates: null };
+/** Single-currency lists (INR) need no rates. */
+const buildSubscriptionList = (
+  subscriptions: readonly Subscription[],
+  payments: readonly Payment[],
+  listQuery: ListQuery,
+) => buildWithConversion(subscriptions, payments, listQuery, INR);
 
 const query = (overrides: Partial<ListQuery> = {}): ListQuery => ({
   ...DEFAULT_LIST_QUERY,
@@ -117,6 +129,21 @@ describe('buildSubscriptionList: sorting', () => {
   it('includes cancelled subscriptions in the price order and breaks ties by name', () => {
     const twin = buildSubscription({ id: 't', name: 'Apple TV', amount: 64900 }); // same as Netflix
     expect(ids([...all, twin], { sort: 'price' })).toEqual(['a', 't', 'n', 's', 'z']);
+  });
+
+  it('compares prices in the display currency, with unconvertible ones last', () => {
+    const usd = buildSubscription({ id: 'u', name: 'US', currency: 'USD', amount: 1000 });
+    const aed = buildSubscription({ id: 'd', name: 'Dubai', currency: 'AED', amount: 999999 });
+    const inr = buildSubscription({ id: 'i', name: 'India', amount: 100000 });
+    const rates = { base: 'INR' as const, observedOn: '2026-12-07', rates: { USD: 0.012 } };
+    // US$10.00 a month ≈ ₹833.33, below India's ₹1,000; AED has no rate, so it goes last.
+    const order = (amount: number) =>
+      buildWithConversion([aed, { ...usd, amount }, inr], [], query({ sort: 'price' }), {
+        to: 'INR',
+        rates,
+      }).rows.map((row) => row.subscription.id);
+    expect(order(1000)).toEqual(['i', 'u', 'd']);
+    expect(order(1300)).toEqual(['u', 'i', 'd']); // US$13.00 ≈ ₹1,083.33
   });
 
   it('always puts subscriptions without a next payment date last, by name', () => {

@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 
 import { useToday } from '@/lib/hooks/useToday';
+import { useConversion } from '@/store/useExchangeRateStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 
 import { buildInsights, type InsightsRange } from '../insights';
@@ -10,8 +11,9 @@ export function useInsights(range: InsightsRange) {
   const subscriptions = useSubscriptionStore((s) => s.subscriptions);
   const payments = useSubscriptionStore((s) => s.payments);
   const today = useToday();
+  const { conversion } = useConversion();
   return useMemo(
-    () => buildInsights(subscriptions, payments, range, today),
-    [subscriptions, payments, range, today],
+    () => buildInsights(subscriptions, payments, range, today, conversion),
+    [subscriptions, payments, range, today, conversion],
   );
 }

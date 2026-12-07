@@ -15,6 +15,7 @@ import {
   TextField,
 } from '@/components/ui';
 import { useToday } from '@/lib/hooks/useToday';
+import { useConversion } from '@/store/useExchangeRateStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useThemedStyles } from '@/theme';
 
@@ -45,9 +46,11 @@ export function SubscriptionsScreen() {
   const loadIssues = useSubscriptionStore((s) => s.loadIssues);
   const hydrate = useSubscriptionStore((s) => s.hydrate);
 
+  const { conversion } = useConversion();
+
   const view = useMemo(
-    () => buildSubscriptionList(subscriptions, payments, query),
-    [subscriptions, payments, query],
+    () => buildSubscriptionList(subscriptions, payments, query, conversion),
+    [subscriptions, payments, query, conversion],
   );
 
   // Search and the filter panel only apply once there is a list to narrow.

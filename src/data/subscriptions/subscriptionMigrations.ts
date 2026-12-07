@@ -10,13 +10,15 @@ import { type IsoDate, isIsoDate } from '@/domain/date/isoDate';
  *
  * - v1: `{ version, subscriptions }`
  * - v2: `{ version, subscriptions, payments }`; subscriptions gain `paymentsTrackedFrom`.
+ * - v3: subscriptions and payments gain `currency` (their own original currency).
  */
-export const SUBSCRIPTIONS_DATA_VERSION = 2;
+export const SUBSCRIPTIONS_DATA_VERSION = 3;
 
 /** Steps that need the current date receive it here, keeping each step a pure function. */
 export function createSubscriptionMigrations({ today }: { today: IsoDate }): MigrationMap {
   return {
     1: (data) => upgradeV1ToV2(data, today),
+    2: upgradeV2ToV3,
   };
 }
 
@@ -42,5 +44,32 @@ export function upgradeV1ToV2(data: unknown, today: IsoDate) {
       return { ...record, paymentsTrackedFrom: nextBillingDate(anchorDate, billingCycle, today) };
     }),
     payments: [] as unknown[],
+  };
+}
+
+/** Amounts stored before v3 were entered as rupees: the only currency the app then had. */
+export const PRE_V3_CURRENCY = 'INR';
+
+const v2EnvelopeSchema = z.looseObject({
+  subscriptions: z.array(z.unknown()),
+  payments: z.array(z.unknown()),
+});
+
+const withCurrency = (record: unknown): unknown =>
+  typeof record === 'object' && record !== null && !('currency' in record)
+    ? { ...record, currency: PRE_V3_CURRENCY }
+    : record;
+
+/**
+ * v2 → v3: every subscription and payment without a `currency` gets `INR`; amounts are unchanged.
+ * Anything else (a record that already names a currency, non-object records) is left as it is for
+ * the repository's record validation to accept or back up.
+ */
+export function upgradeV2ToV3(data: unknown) {
+  const { subscriptions, payments } = v2EnvelopeSchema.parse(data);
+  return {
+    version: 3,
+    subscriptions: subscriptions.map(withCurrency),
+    payments: payments.map(withCurrency),
   };
 }

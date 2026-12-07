@@ -8,6 +8,7 @@ import { toNavigationTheme } from '@/components/navigation/navigationTheme';
 import { configureNotificationHandler } from '@/notifications/notificationSetup';
 import { useReminderResponses } from '@/notifications/useReminderResponses';
 import { useReminderSync } from '@/notifications/useReminderSync';
+import { useExchangeRateSync } from '@/store/useExchangeRateStore';
 import { settingsStore, useHydrateSettings, useSettingsStore } from '@/store/useSettingsStore';
 import { useHydrateSubscriptions } from '@/store/useSubscriptionStore';
 import { ThemeProvider, useTheme } from '@/theme';
@@ -80,6 +81,8 @@ export default function RootLayout() {
   const themePreference = useSettingsStore((s) => s.settings.theme);
   // Keep scheduled payment reminders in step with the data, including after restarts.
   useReminderSync();
+  // Keep exchange rates for the currencies in use cached and recent (no requests with one currency).
+  useExchangeRateSync();
 
   // Hold the first frame until Inter is ready (on failure fall back to the system font) and the
   // saved settings are read, so the first frame already uses the saved theme.

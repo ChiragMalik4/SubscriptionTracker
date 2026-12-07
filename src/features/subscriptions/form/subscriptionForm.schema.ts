@@ -2,7 +2,12 @@ import { z } from 'zod';
 
 import { BILLING_CYCLES, type BillingCycle } from '@/domain/billing/billing';
 import { type IsoDate, isIsoDate } from '@/domain/date/isoDate';
-import { formatMoneyInput, parseMoneyInput } from '@/domain/money/money';
+import {
+  type CurrencyCode,
+  formatMoneyInput,
+  parseMoneyInput,
+  SUPPORTED_CURRENCIES,
+} from '@/domain/money/money';
 import {
   SUBSCRIPTION_CATEGORIES,
   SUBSCRIPTION_NAME_MAX_LENGTH,
@@ -19,8 +24,10 @@ import {
 /** Raw form state: text inputs stay strings until validation converts them. */
 export type SubscriptionFormValues = {
   name: string;
-  /** Rupees as typed, e.g. "649.50"; converted to paise on submit. */
+  /** Major units of `currency` as typed, e.g. "649.50"; converted to minor units on submit. */
   amount: string;
+  /** The subscription's own currency. Changing it clears `amount`, which must be re-entered. */
+  currency: CurrencyCode;
   billingCycle: BillingCycle;
   anchorDate: IsoDate;
   category: SubscriptionCategory;
@@ -68,6 +75,7 @@ export const subscriptionFormSchema = z.object({
     .min(1, 'Enter a name')
     .max(SUBSCRIPTION_NAME_MAX_LENGTH, `Use ${SUBSCRIPTION_NAME_MAX_LENGTH} characters or fewer`),
   amount: moneyAmountSchema,
+  currency: z.enum(SUPPORTED_CURRENCIES, { error: 'Choose a currency' }),
   billingCycle: z.enum(BILLING_CYCLES, { error: 'Choose a billing cycle' }),
   anchorDate: z.string().refine(isIsoDate, 'Choose a valid date'),
   category: z.enum(SUBSCRIPTION_CATEGORIES, { error: 'Choose a category' }),
@@ -93,10 +101,15 @@ export function validateSubscriptionForm(values: SubscriptionFormValues): Subscr
   return { success: false, errors: collectFieldErrors<SubscriptionFormField>(result.error) };
 }
 
-export function createEmptyFormValues(today: IsoDate): SubscriptionFormValues {
+/** A new subscription's form; its currency starts as the display currency. */
+export function createEmptyFormValues(
+  today: IsoDate,
+  currency: CurrencyCode,
+): SubscriptionFormValues {
   return {
     name: '',
     amount: '',
+    currency,
     billingCycle: 'monthly',
     anchorDate: today,
     category: 'entertainment',
@@ -109,6 +122,7 @@ export function toFormValues(subscription: Subscription): SubscriptionFormValues
   return {
     name: subscription.name,
     amount: formatMoneyInput(subscription.amount),
+    currency: subscription.currency,
     billingCycle: subscription.billingCycle,
     anchorDate: subscription.anchorDate,
     category: subscription.category,

@@ -10,6 +10,7 @@ export function buildSubscriptionInput(
   return {
     name: 'Netflix',
     amount: 64900,
+    currency: 'INR',
     billingCycle: 'monthly',
     anchorDate: '2026-01-07',
     category: 'entertainment',

@@ -1,4 +1,8 @@
 import {
+  createExchangeRateCacheRepository,
+  EXCHANGE_RATES_STORAGE_KEY,
+} from '@/data/exchangeRates/exchangeRateCache';
+import {
   createSettingsRepository,
   SETTINGS_BACKUP_KEY,
   SETTINGS_NEWER_BACKUP_KEY,
@@ -29,6 +33,7 @@ import {
   prepareExport,
   readBackup,
 } from './dataManagement';
+import { createExchangeRateStore } from './exchangeRateStore';
 import { createSettingsStore } from './settingsStore';
 import { createSubscriptionStore } from './subscriptionStore';
 
@@ -39,7 +44,7 @@ const netflix = buildSubscription({ id: 'n', name: 'Netflix' });
 const spotify = buildSubscription({ id: 's', name: 'Spotify' });
 const paid = buildPaidPayment({ id: 'p', subscriptionId: 'n' });
 const data = (subscriptions: unknown[], payments: unknown[] = []) =>
-  JSON.stringify({ version: 2, subscriptions, payments });
+  JSON.stringify({ version: 3, subscriptions, payments });
 const settingsData = (settings: unknown, version = 1) => JSON.stringify({ version, settings });
 
 async function setup(
@@ -53,9 +58,20 @@ async function setup(
   );
   const settings = createSettingsStore(createSettingsRepository(storage, DEFAULTS), DEFAULTS);
   await Promise.all([subscriptions.getState().hydrate(), settings.getState().hydrate()]);
+  const exchangeRates = createExchangeRateStore(createExchangeRateCacheRepository(storage), {
+    fetchLatest: (base) =>
+      Promise.resolve({ base, observedOn: '2026-04-01', rates: { USD: 0.012 } }),
+  });
+  await exchangeRates.getState().hydrate();
   const clearNotifications = jest.fn(async () => undefined);
-  const deps: DataManagementDeps = { subscriptions, settings, clearNotifications, now: () => NOW };
-  return { memory, deps, subscriptions, settings, clearNotifications };
+  const deps: DataManagementDeps = {
+    subscriptions,
+    settings,
+    exchangeRates,
+    clearNotifications,
+    now: () => NOW,
+  };
+  return { memory, deps, subscriptions, settings, exchangeRates, clearNotifications };
 }
 
 describe('export', () => {
@@ -77,6 +93,25 @@ describe('export', () => {
         exportedAt: NOW.toISOString(),
       },
     });
+  });
+
+  it('never puts cached exchange rates in the backup', async () => {
+    const usd = buildSubscription({ id: 'u', currency: 'USD', amount: 1599 });
+    const { deps, exchangeRates } = await setup({
+      [SUBSCRIPTIONS_STORAGE_KEY]: data([netflix, usd]),
+    });
+    await exchangeRates.getState().ensureRates('INR', ['USD']);
+    const { text, warnings } = await prepareExport(deps);
+    expect(warnings).toEqual([]);
+    expect(Object.keys(JSON.parse(text))).toEqual([
+      'format',
+      'formatVersion',
+      'exportedAt',
+      'settings',
+      'data',
+    ]);
+    expect(text).not.toContain('0.012');
+    expect(JSON.parse(text).data.subscriptions[1]).toMatchObject({ currency: 'USD', amount: 1599 });
   });
 
   it('exports history that imports back after the subscription’s schedule was edited', async () => {
@@ -295,7 +330,7 @@ describe('import', () => {
       format: 'subtrack-backup',
       formatVersion: 1,
       settings: { version: 1, settings: DEFAULTS },
-      data: { version: 2, subscriptions: [], payments: [paid] },
+      data: { version: 3, subscriptions: [], payments: [paid] },
     });
     expect(readBackup(withOrphan, NOW)).toEqual({
       kind: 'rejected',
@@ -309,20 +344,30 @@ describe('clear all data', () => {
     [SUBSCRIPTIONS_STORAGE_KEY]: data([netflix], [paid]),
     [SUBSCRIPTIONS_BACKUP_KEY]: 'damaged',
     'subtrack/subscriptions/backup-v1': 'v1',
+    'subtrack/subscriptions/backup-v2': 'v2',
     ...Object.fromEntries(IMPORT_SNAPSHOT_KEYS.map((key) => [key, 'snapshot'])),
     [LEGACY_IMPORT_BACKUP_KEY]: 'early-build copy',
     [SETTINGS_STORAGE_KEY]: settingsData(MINE),
     [SETTINGS_BACKUP_KEY]: 'damaged settings',
     [SETTINGS_NEWER_BACKUP_KEY]: 'newer settings',
+    [EXCHANGE_RATES_STORAGE_KEY]: JSON.stringify({
+      version: 1,
+      tables: {
+        INR: { observedOn: '2026-04-01', fetchedAt: NOW.toISOString(), rates: { USD: 0.012 } },
+      },
+    }),
     'other-app-key': 'kept',
   };
 
-  it('deletes data, settings, recovery copies and reminders', async () => {
-    const { deps, memory, subscriptions, settings, clearNotifications } = await setup(everything);
+  it('deletes data, settings, recovery copies, exchange rates and reminders', async () => {
+    const { deps, memory, subscriptions, settings, exchangeRates, clearNotifications } =
+      await setup(everything);
+    expect(exchangeRates.getState().cache.INR).toBeDefined();
     await clearAllData(deps);
     expect(memory.snapshot()).toEqual({ 'other-app-key': 'kept' });
     expect(subscriptions.getState()).toMatchObject({ subscriptions: [], payments: [] });
     expect(settings.getState().settings).toEqual(DEFAULTS);
+    expect(exchangeRates.getState().cache).toEqual({});
     expect(clearNotifications).toHaveBeenCalledTimes(1);
   });
 
@@ -362,5 +407,21 @@ describe('clear all data', () => {
     expect(memory.snapshot()[SUBSCRIPTIONS_STORAGE_KEY]).toBeUndefined();
     expect(subscriptions.getState().subscriptions).toEqual([]);
     expect(settings.getState().settings).toEqual(MINE);
+  });
+
+  it('reports exchange rates it couldn’t delete', async () => {
+    const { deps, memory } = await setup(everything, (storage) => ({
+      ...storage,
+      removeItem: (key) =>
+        key === EXCHANGE_RATES_STORAGE_KEY
+          ? Promise.reject(new Error('io'))
+          : storage.removeItem(key),
+    }));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = await clearAllData(deps).catch((e: unknown) => e);
+    warn.mockRestore();
+    expect((error as ClearAllError).failed).toEqual(['exchangeRates']);
+    expect((error as Error).message).toBe('Couldn’t delete: saved exchange rates.');
+    expect(memory.snapshot()[SUBSCRIPTIONS_STORAGE_KEY]).toBeUndefined();
   });
 });

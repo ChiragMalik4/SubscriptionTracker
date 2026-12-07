@@ -5,19 +5,28 @@ import {
   monthBounds,
   monthSpan,
 } from '@/domain/date/isoDate';
-import { type MinorUnits } from '@/domain/money/money';
-import { type CategorySpend, type MonthlyCharges } from '@/domain/subscription/spending';
 import {
-  SUBSCRIPTION_CATEGORIES,
-  type SubscriptionCategory,
-} from '@/domain/subscription/subscription';
+  addToTotals,
+  type Conversion,
+  type ConvertedTotal,
+  convertTotals,
+  type CurrencyTotals,
+  sumByCurrency,
+} from '@/domain/money/exchange';
+import {
+  type CategorySpend,
+  type MonthlyCharges,
+  rankCategories,
+} from '@/domain/subscription/spending';
+import { type SubscriptionCategory } from '@/domain/subscription/subscription';
 
 import { isPaid } from './payment';
 import { type PaidPayment, type Payment } from './payment.types';
 
 /**
  * Historical spending: only successful payments count, attributed to the date the money moved
- * (`paidOn`) with the amount and category captured when they were recorded.
+ * (`paidOn`) with the amount, currency and category captured when they were recorded. Amounts are
+ * summed per currency and converted once (`convertTotals`).
  */
 
 function paidBetween(payments: readonly Payment[], from: IsoDate, to: IsoDate): PaidPayment[] {
@@ -28,8 +37,13 @@ function paidBetween(payments: readonly Payment[], from: IsoDate, to: IsoDate): 
 }
 
 /** Total successfully paid in the inclusive range. */
-export function paidInRange(payments: readonly Payment[], from: IsoDate, to: IsoDate): MinorUnits {
-  return paidBetween(payments, from, to).reduce((sum, p) => sum + p.amount, 0);
+export function paidInRange(
+  payments: readonly Payment[],
+  from: IsoDate,
+  to: IsoDate,
+  conversion: Conversion,
+): ConvertedTotal {
+  return convertTotals(sumByCurrency(paidBetween(payments, from, to)), conversion);
 }
 
 /** Paid per calendar month for `months` months ending with the month of `date`, oldest first. */
@@ -37,11 +51,15 @@ export function monthlyPaid(
   payments: readonly Payment[],
   date: IsoDate,
   months: number,
+  conversion: Conversion,
 ): MonthlyCharges[] {
   const { start } = monthSpan(date, months);
   return Array.from({ length: months }, (_, index) => {
     const bounds = monthBounds(addMonths(start, index));
-    return { month: bounds.start, amount: paidInRange(payments, bounds.start, bounds.end) };
+    return {
+      month: bounds.start,
+      ...paidInRange(payments, bounds.start, bounds.end, conversion),
+    };
   });
 }
 
@@ -50,18 +68,14 @@ export function paidByCategory(
   payments: readonly Payment[],
   from: IsoDate,
   to: IsoDate,
+  conversion: Conversion,
 ): CategorySpend[] {
-  const totals = new Map<SubscriptionCategory, MinorUnits>();
+  const totals = new Map<SubscriptionCategory, CurrencyTotals>();
   for (const payment of paidBetween(payments, from, to)) {
-    totals.set(payment.category, (totals.get(payment.category) ?? 0) + payment.amount);
+    totals.set(
+      payment.category,
+      addToTotals(totals.get(payment.category) ?? {}, payment.currency, payment.amount),
+    );
   }
-  const total = [...totals.values()].reduce((sum, amount) => sum + amount, 0);
-  if (total === 0) return [];
-
-  return SUBSCRIPTION_CATEGORIES.map((category) => {
-    const amount = totals.get(category) ?? 0;
-    return { category, amount, share: amount / total };
-  })
-    .filter((entry) => entry.amount > 0)
-    .sort((a, b) => b.amount - a.amount);
+  return rankCategories(totals, conversion);
 }

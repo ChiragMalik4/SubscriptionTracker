@@ -121,4 +121,12 @@ describe('RecordPaymentScreen', () => {
     await renderWithProviders(<RecordPaymentScreen id="n" />);
     expect(screen.getByText('Loading…')).toBeOnTheScreen();
   });
+
+  it('records the payment in the subscription’s own currency', async () => {
+    const usd = buildSubscription({ id: 'u', name: 'Cloud', currency: 'USD', amount: 1299 });
+    subscriptionStore.setState({ subscriptions: [usd], payments: [] });
+    await renderWithProviders(<RecordPaymentScreen id="u" />);
+    expect(screen.getByText('US$')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Amount').props.value).toBe('12.99');
+  });
 });

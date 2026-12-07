@@ -1,6 +1,8 @@
 import { APP_CONFIG } from '@/config/app.config';
 import { yearlyCost } from '@/domain/billing/billing';
 import { type IsoDate } from '@/domain/date/isoDate';
+import { type Conversion, convertAmount } from '@/domain/money/exchange';
+import { type MinorUnits } from '@/domain/money/money';
 import { type Payment } from '@/domain/payment/payment.types';
 import { nextDueDate } from '@/domain/payment/paymentSchedule';
 import {
@@ -49,7 +51,12 @@ const SORT_SUMMARIES: Record<ListSort, string> = {
   price: 'Sorted by price',
 };
 
-export type SubscriptionListRow = { subscription: Subscription; nextDue: IsoDate | null };
+export type SubscriptionListRow = {
+  subscription: Subscription;
+  nextDue: IsoDate | null;
+  /** Yearly cost in the display currency, for the price sort (null: no exchange rate). */
+  yearlyPrice: MinorUnits | null;
+};
 export type CategoryOption = { value: CategoryFilter; label: string; count: number };
 
 export type SubscriptionListView = {
@@ -117,6 +124,7 @@ export function buildSubscriptionList(
   subscriptions: readonly Subscription[],
   payments: readonly Payment[],
   query: ListQuery,
+  conversion: Conversion,
 ): SubscriptionListView {
   const search = normalizeSearchText(query.search);
   const matching = subscriptions.filter(
@@ -140,10 +148,16 @@ export function buildSubscriptionList(
     })),
   ];
 
-  // Next due dates are computed once per row (each call scans the payments), not per comparison.
-  const rows = byStatus
-    .filter(inCategory)
-    .map((subscription) => ({ subscription, nextDue: nextDueDate(subscription, payments) }));
+  // Next due dates and converted prices are computed once per row, not per comparison.
+  const rows = byStatus.filter(inCategory).map((subscription) => ({
+    subscription,
+    nextDue: nextDueDate(subscription, payments),
+    yearlyPrice: convertAmount(
+      yearlyCost(subscription.amount, subscription.billingCycle),
+      subscription.currency,
+      conversion,
+    ),
+  }));
   rows.sort((a, b) => compareRows(a, b, query.sort));
 
   return { rows, statusCounts, categoryOptions };
@@ -158,10 +172,11 @@ function compareBySort(a: SubscriptionListRow, b: SubscriptionListRow, sort: Lis
     case 'name':
       return 0;
     case 'price':
-      return (
-        yearlyCost(b.subscription.amount, b.subscription.billingCycle) -
-        yearlyCost(a.subscription.amount, a.subscription.billingCycle)
-      );
+      // Compared in the display currency; prices without an exchange rate go last.
+      if (a.yearlyPrice === b.yearlyPrice) return 0;
+      if (a.yearlyPrice === null) return 1;
+      if (b.yearlyPrice === null) return -1;
+      return b.yearlyPrice - a.yearlyPrice;
     case 'next-payment':
       if (a.nextDue === b.nextDue) return 0;
       if (a.nextDue === null) return 1;

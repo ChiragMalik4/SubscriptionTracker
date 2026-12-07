@@ -12,65 +12,122 @@ import {
   monthBounds,
   monthSpan,
 } from '@/domain/date/isoDate';
+import {
+  addToTotals,
+  currenciesIn,
+  type Conversion,
+  type ConvertedTotal,
+  convertTotals,
+  type CurrencyTotals,
+  scaleTotals,
+  sumByCurrency,
+} from '@/domain/money/exchange';
 import { type MinorUnits } from '@/domain/money/money';
 import { SUBSCRIPTION_CATEGORIES, type SubscriptionCategory } from './subscription';
 import { type Subscription } from './subscription.types';
 
 /**
  * Spending rules. Only active subscriptions count; cancelled ones are history.
- * Totals are summed exactly (yearly cost is an integer) and rounded once at the end.
+ * Amounts are summed exactly per currency (yearly cost is an integer), then converted to the
+ * display currency and rounded once (`convertTotals`); amounts without a rate are reported in
+ * `unconverted`, never added.
  */
 
 export function isActive(subscription: Subscription): boolean {
   return subscription.status === 'active';
 }
 
-function totalYearly(subscriptions: readonly Subscription[]): MinorUnits {
-  return subscriptions
-    .filter(isActive)
-    .reduce((sum, s) => sum + yearlyCost(s.amount, s.billingCycle), 0);
+/** Exact yearly cost of the active subscriptions, per currency. */
+function totalYearly(subscriptions: readonly Subscription[]): CurrencyTotals {
+  return sumByCurrency(
+    subscriptions
+      .filter(isActive)
+      .map((s) => ({ currency: s.currency, amount: yearlyCost(s.amount, s.billingCycle) })),
+  );
 }
 
-function toPeriod(yearlyTotal: MinorUnits, per: CostPeriod): MinorUnits {
-  return per === 'year' ? yearlyTotal : Math.round(yearlyTotal / 12);
+function toPeriod(yearly: CurrencyTotals, per: CostPeriod): CurrencyTotals {
+  return per === 'year' ? yearly : scaleTotals(yearly, 1 / 12);
 }
 
 /** Normalised recurring spend of all active subscriptions, per month or per year. */
 export function recurringSpend(
   subscriptions: readonly Subscription[],
   per: CostPeriod,
-): MinorUnits {
-  return toPeriod(totalYearly(subscriptions), per);
+  conversion: Conversion,
+): ConvertedTotal {
+  return convertTotals(toPeriod(totalYearly(subscriptions), per), conversion);
 }
 
-export type CategorySpend = {
+export type CategorySpend = ConvertedTotal & {
   category: SubscriptionCategory;
-  amount: MinorUnits;
-  /** Fraction of the total, 0–1. */
-  share: number;
+  /**
+   * Fraction of the converted total, 0–1; `null` when any amount couldn't be converted (a share
+   * of a partial total would mislead).
+   */
+  share: number | null;
 };
 
-/** Normalised spend per category (non-zero categories only), largest first. */
+/**
+ * Converts per-category totals and ranks them, largest converted amount first. Categories with
+ * nothing (converted or not) are left out; nothing at all → `[]`, so shares never divide by 0.
+ */
+export function rankCategories(
+  totals: ReadonlyMap<SubscriptionCategory, CurrencyTotals>,
+  conversion: Conversion,
+): CategorySpend[] {
+  const entries = SUBSCRIPTION_CATEGORIES.map((category) => ({
+    category,
+    ...convertTotals(totals.get(category) ?? {}, conversion),
+  })).filter((entry) => entry.amount !== 0 || !entry.complete);
+  const total = entries.reduce((sum, entry) => sum + entry.amount, 0);
+  const complete = entries.every((entry) => entry.complete);
+  return entries
+    .map((entry) => ({ ...entry, share: complete && total > 0 ? entry.amount / total : null }))
+    .sort((a, b) => b.amount - a.amount);
+}
+
+function addTo(
+  totals: Map<SubscriptionCategory, CurrencyTotals>,
+  category: SubscriptionCategory,
+  amounts: CurrencyTotals,
+) {
+  let merged = totals.get(category) ?? {};
+  for (const currency of currenciesIn(amounts)) {
+    merged = addToTotals(merged, currency, amounts[currency] ?? 0);
+  }
+  totals.set(category, merged);
+}
+
+/** Normalised spend per category, largest first (see `rankCategories`). */
 export function spendByCategory(
   subscriptions: readonly Subscription[],
   per: CostPeriod,
+  conversion: Conversion,
 ): CategorySpend[] {
-  const active = subscriptions.filter(isActive);
-  const total = totalYearly(active);
-  if (total === 0) return [];
-
-  return SUBSCRIPTION_CATEGORIES.map((category) => {
-    const yearly = totalYearly(active.filter((s) => s.category === category));
-    return { category, amount: toPeriod(yearly, per), share: yearly / total };
-  })
-    .filter((entry) => entry.share > 0)
-    .sort((a, b) => b.share - a.share);
+  const totals = new Map<SubscriptionCategory, CurrencyTotals>();
+  for (const subscription of subscriptions.filter(isActive)) {
+    addTo(totals, subscription.category, toPeriod(totalYearly([subscription]), per));
+  }
+  return rankCategories(totals, conversion);
 }
 
 /** What one subscription is charged in the inclusive range (billing dates from its anchor). */
 function chargesOf(subscription: Subscription, from: IsoDate, to: IsoDate): MinorUnits {
   const { anchorDate, billingCycle, amount } = subscription;
   return amount * billingDatesInRange(anchorDate, billingCycle, from, to).length;
+}
+
+function chargeTotals(
+  subscriptions: readonly Subscription[],
+  from: IsoDate,
+  to: IsoDate,
+): CurrencyTotals {
+  return sumByCurrency(
+    subscriptions
+      .filter(isActive)
+      .map((s) => ({ currency: s.currency, amount: chargesOf(s, from, to) })),
+  );
 }
 
 /**
@@ -81,14 +138,14 @@ export function chargesInRange(
   subscriptions: readonly Subscription[],
   from: IsoDate,
   to: IsoDate,
-): MinorUnits {
-  return subscriptions.filter(isActive).reduce((sum, s) => sum + chargesOf(s, from, to), 0);
+  conversion: Conversion,
+): ConvertedTotal {
+  return convertTotals(chargeTotals(subscriptions, from, to), conversion);
 }
 
-export type MonthlyCharges = {
+export type MonthlyCharges = ConvertedTotal & {
   /** First day of the calendar month. */
   month: IsoDate;
-  amount: MinorUnits;
 };
 
 /** Actual charges per calendar month for `months` months ending with the month of `date`. */
@@ -96,37 +153,33 @@ export function monthlyCharges(
   subscriptions: readonly Subscription[],
   date: IsoDate,
   months: number,
+  conversion: Conversion,
 ): MonthlyCharges[] {
   const { start } = monthSpan(date, months);
   return Array.from({ length: months }, (_, index) => {
     const bounds = monthBounds(addMonths(start, index));
-    return { month: bounds.start, amount: chargesInRange(subscriptions, bounds.start, bounds.end) };
+    return {
+      month: bounds.start,
+      ...chargesInRange(subscriptions, bounds.start, bounds.end, conversion),
+    };
   });
 }
 
 /**
  * Actual charges in the inclusive range per category (categories with charges only), largest
- * first. Amounts add up to `chargesInRange`; nothing charged → `[]`, so shares never divide by 0.
+ * first (see `rankCategories`).
  */
 export function chargesByCategory(
   subscriptions: readonly Subscription[],
   from: IsoDate,
   to: IsoDate,
+  conversion: Conversion,
 ): CategorySpend[] {
-  const totals = new Map<SubscriptionCategory, MinorUnits>();
+  const totals = new Map<SubscriptionCategory, CurrencyTotals>();
   for (const subscription of subscriptions.filter(isActive)) {
-    const amount = chargesOf(subscription, from, to);
-    totals.set(subscription.category, (totals.get(subscription.category) ?? 0) + amount);
+    addTo(totals, subscription.category, chargeTotals([subscription], from, to));
   }
-  const total = [...totals.values()].reduce((sum, amount) => sum + amount, 0);
-  if (total === 0) return [];
-
-  return SUBSCRIPTION_CATEGORIES.map((category) => {
-    const amount = totals.get(category) ?? 0;
-    return { category, amount, share: amount / total };
-  })
-    .filter((entry) => entry.amount > 0)
-    .sort((a, b) => b.amount - a.amount);
+  return rankCategories(totals, conversion);
 }
 
 /**
@@ -137,6 +190,15 @@ export function percentChange(current: number, previous: number): number | null 
   if (previous === 0) return null;
   // `|| 0` turns -0 (e.g. a -0.4% change) into 0.
   return Math.round(((current - previous) / previous) * 100) || 0;
+}
+
+/**
+ * `percentChange` between two converted totals, or `null` unless both are complete: a change
+ * against a partial total would mislead.
+ */
+export function totalChange(current: ConvertedTotal, previous: ConvertedTotal): number | null {
+  if (!current.complete || !previous.complete) return null;
+  return percentChange(current.amount, previous.amount);
 }
 
 export type UpcomingRenewal = {
