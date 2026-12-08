@@ -26,6 +26,7 @@ npm run validate         # typecheck + lint + format:check + test — run before
 npx expo install <pkg>   # ALWAYS use for adding dependencies (SDK-compatible versions)
 npx expo-doctor          # diagnose dependency/config issues
 eas build -p android --profile development   # development build (EAS cloud, needs `eas login`)
+eas build -p android --profile preview       # preview build: installable release APK, no dev client
 ```
 
 Windows: dev dependencies need the separator: `npx expo install <pkg> "--" --dev`.
@@ -476,6 +477,12 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
   blank frame while fonts and settings loaded. Native module: the **development build must be rebuilt**.
 - `expo-dev-client` (~58.0) + `eas.json` `development` profile (internal APK). App ids: `com.chiragmalik.subtrack`
   (Android package and iOS bundle identifier — permanent once published).
+- `eas.json` profiles (EAS project `extra.eas.projectId` in `app.json`; `cli.appVersionSource: remote`, so EAS keeps
+  the Android `versionCode`): `development` — dev client, internal APK; `preview` — release-like build without the
+  dev client (JS bundled, no Metro), `distribution: internal`, `android.buildType: apk`, remote credentials. Use
+  `preview` for device verification that a development build can't give (splash screen, launcher/themed icons,
+  release behaviour); install the APK from the build page or with `adb install`. No `production` profile or submit
+  config yet (Phase 8 step 7).
 - `expo-document-picker` (~58.0), `expo-file-system` (~58.0, the `File`/`Paths` API) and `expo-sharing` (~58.0,
   config plugin in `app.json`): backup import/export, used only by `features/settings/backupFiles.ts`.
   document-picker and sharing are native modules: the **development build must be rebuilt** to include them.
@@ -510,7 +517,7 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
         checks: force a render error on a development build (fallback in light and dark, Try again), and open an
         unknown link (`subtrack://does-not-exist`) and a malformed subscription link (`subtrack://subscription/%20`)
         on a cold start, e.g. with `adb shell am start -a android.intent.action.VIEW -d <url>`.
-  - [x] Phase 8B — Branding & splash (uncommitted) — **implementation complete; device verification pending**:
+  - [x] Phase 8B — Branding & splash (commit `29d9a3e`) — **implementation complete; device verification pending**:
         app icon, adaptive icon (foreground/background/monochrome) and splash derived from the approved concept;
         `expo-splash-screen` added, splash held until fonts and settings are ready (audit items 2 and 5; the
         root-layout start-up order part of 14). Pending device checks on a **preview build** (the splash isn't
@@ -554,7 +561,7 @@ Implementation order:
 4. Small fixes: stale flag recomputation (12). (Route-param guards (16) were done in Phase 8A.)
 5. Test gaps (14).
 6. Android release config: version, Auto Backup decision, permissions review, tablet decision.
-7. EAS `preview` / `production` / submit profiles.
+7. EAS `production` / submit profiles (`preview` was added for Phase 8B device verification).
 8. Device verification on a preview build: Phase 6 reminder end-to-end checks, rates offline/stale behaviour,
    v2 → v3 upgrade, dark mode, 200% font scale, TalkBack.
 9. Store readiness: privacy policy, Data safety, listing and screenshots; update this roadmap.
