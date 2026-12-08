@@ -25,6 +25,7 @@ import { nextDueDate } from '@/domain/payment/paymentSchedule';
 import { CATEGORY_LABELS } from '@/domain/subscription/subscription';
 import { displayDate, money, moneyIn, ratesNote, relativeDays } from '@/lib/format';
 import { useToday } from '@/lib/hooks/useToday';
+import { goBackOrHome } from '@/lib/navigation';
 import { useConversion } from '@/store/useExchangeRateStore';
 import { useCurrency } from '@/store/useSettingsStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
@@ -37,7 +38,8 @@ import { approximately, convertedCost, pricePerCycle } from '../labels';
 
 const STACK_EDGES: readonly Edge[] = ['left', 'right', 'bottom'];
 
-export function SubscriptionDetailsScreen({ id }: { id: string }) {
+/** `id` is `null` when the route param is malformed: shown as not found. */
+export function SubscriptionDetailsScreen({ id }: { id: string | null }) {
   const router = useRouter();
   const styles = useThemedStyles(createStyles);
   const today = useToday();
@@ -68,7 +70,7 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
           icon="help-circle-outline"
           title="Subscription not found"
           message="It may have been deleted."
-          action={{ label: 'Go back', onPress: () => router.back() }}
+          action={{ label: 'Go back', onPress: () => goBackOrHome(router) }}
         />
       </Screen>
     );
@@ -92,7 +94,7 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
   const cancelSubscription = async () => {
     setCancelling(true);
     try {
-      await updateSubscription(id, { status: 'cancelled' });
+      await updateSubscription(subscription.id, { status: 'cancelled' });
     } catch (error) {
       Alert.alert('Couldn’t cancel', error instanceof Error ? error.message : 'Please try again.');
     } finally {
@@ -114,7 +116,7 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
   const deleteSubscription = async () => {
     setDeleting(true);
     try {
-      await removeSubscription(id);
+      await removeSubscription(subscription.id);
       router.back();
     } catch (error) {
       setDeleting(false);
@@ -286,7 +288,12 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
             label="Record payment"
             icon="card-outline"
             fullWidth
-            onPress={() => router.push({ pathname: '/subscription/[id]/payment', params: { id } })}
+            onPress={() =>
+              router.push({
+                pathname: '/subscription/[id]/payment',
+                params: { id: subscription.id },
+              })
+            }
           />
         ) : null}
         <Button
@@ -294,7 +301,9 @@ export function SubscriptionDetailsScreen({ id }: { id: string }) {
           icon="create-outline"
           variant="secondary"
           fullWidth
-          onPress={() => router.push({ pathname: '/subscription/[id]/edit', params: { id } })}
+          onPress={() =>
+            router.push({ pathname: '/subscription/[id]/edit', params: { id: subscription.id } })
+          }
         />
         {isActive ? (
           <Button

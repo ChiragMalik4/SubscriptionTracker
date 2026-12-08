@@ -1,10 +1,16 @@
 import { useFonts } from 'expo-font';
-import { ThemeProvider as NavigationThemeProvider, Stack, useRouter } from 'expo-router';
+import {
+  type ErrorBoundaryProps,
+  ThemeProvider as NavigationThemeProvider,
+  Stack,
+  useRouter,
+} from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useMemo } from 'react';
 
 import { NavigationBackdrop } from '@/components/navigation/NavigationBackdrop';
 import { toNavigationTheme } from '@/components/navigation/navigationTheme';
+import { ErrorFallbackScreen } from '@/features/errors/screens/ErrorFallbackScreen';
 import { configureNotificationHandler } from '@/notifications/notificationSetup';
 import { useReminderResponses } from '@/notifications/useReminderResponses';
 import { useReminderSync } from '@/notifications/useReminderSync';
@@ -16,6 +22,11 @@ import { appFonts } from '@/theme/fonts';
 
 // Reminders arriving while the app is open still show as a banner.
 configureNotificationHandler();
+
+/** Root error boundary (Expo Router): any render error below shows a themed fallback with retry. */
+export function ErrorBoundary(props: ErrorBoundaryProps) {
+  return <ErrorFallbackScreen {...props} />;
+}
 
 function RootNavigator() {
   const theme = useTheme();

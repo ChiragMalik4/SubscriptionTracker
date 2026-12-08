@@ -14,7 +14,12 @@ import { buildSubscription, buildSubscriptionInput } from '@/test/subscriptionFi
 
 import { SubscriptionDetailsScreen } from './SubscriptionDetailsScreen';
 
-const mockRouter = { push: jest.fn(), back: jest.fn() };
+const mockRouter = {
+  push: jest.fn(),
+  back: jest.fn(),
+  replace: jest.fn(),
+  canGoBack: jest.fn(() => true),
+};
 
 jest.mock('expo-router', () => ({
   useRouter: () => mockRouter,
@@ -378,6 +383,23 @@ describe('SubscriptionDetailsScreen', () => {
   it('shows a not-found state for unknown ids', async () => {
     await renderWithProviders(<SubscriptionDetailsScreen id="missing" />);
     expect(screen.getByText('Subscription not found')).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Go back' }));
+    expect(mockRouter.back).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a malformed id param as not found', async () => {
+    await renderWithProviders(<SubscriptionDetailsScreen id={null} />);
+    expect(screen.getByText('Subscription not found')).toBeOnTheScreen();
+    expect(screen.queryByText('Netflix')).not.toBeOnTheScreen();
+  });
+
+  it('goes Home from not-found when there is no history (cold-start deep link)', async () => {
+    mockRouter.canGoBack.mockReturnValueOnce(false);
+    await renderWithProviders(<SubscriptionDetailsScreen id="missing" />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Go back' }));
+    expect(mockRouter.replace).toHaveBeenCalledWith('/');
+    expect(mockRouter.back).not.toHaveBeenCalled();
   });
 
   it('shows loading until the store is ready', async () => {

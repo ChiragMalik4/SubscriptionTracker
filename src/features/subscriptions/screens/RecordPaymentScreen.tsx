@@ -22,6 +22,7 @@ import { payableOccurrences } from '@/domain/payment/paymentSchedule';
 import { type Subscription } from '@/domain/subscription/subscription.types';
 import { displayDate, symbolIn } from '@/lib/format';
 import { useToday } from '@/lib/hooks/useToday';
+import { goBackOrHome } from '@/lib/navigation';
 import { useCurrency } from '@/store/useSettingsStore';
 import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import { type Theme, useTheme, useThemedStyles } from '@/theme';
@@ -37,8 +38,11 @@ import { usePayments } from '../hooks/usePayments';
 import { useScrollIntoViewOnFocus } from '../hooks/useScrollIntoViewOnFocus';
 import { useSubscription } from '../hooks/useSubscription';
 
-/** Records a successful or failed payment for one billing occurrence of a subscription. */
-export function RecordPaymentScreen({ id }: { id: string }) {
+/**
+ * Records a successful or failed payment for one billing occurrence of a subscription. `id` is
+ * `null` when the route param is malformed: shown as not found.
+ */
+export function RecordPaymentScreen({ id }: { id: string | null }) {
   const router = useRouter();
   const today = useToday();
   const { subscription, isLoading } = useSubscription(id);
@@ -64,7 +68,7 @@ export function RecordPaymentScreen({ id }: { id: string }) {
               ? 'Cancelled subscriptions have no renewals to pay.'
               : 'It may have been deleted.'
           }
-          action={{ label: 'Go back', onPress: () => router.back() }}
+          action={{ label: 'Go back', onPress: () => goBackOrHome(router) }}
         />
       </Screen>
     );

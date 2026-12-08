@@ -69,6 +69,8 @@ Built incrementally — folders are created when the first real file needs them,
 src/
 ├── app/                    # Expo Router
 │   ├── _layout.tsx         # Fonts + ThemeProvider + root Stack (themed native headers) + store hydration
+│   │                       # + root ErrorBoundary export
+│   ├── +not-found.tsx      # Unknown routes / deep links → NotFoundScreen
 │   ├── (tabs)/             # js-tabs: index (Home), subscriptions, insights, settings
 │   └── subscription/       # new, [id]/index (details), [id]/edit, [id]/payment — stack screens (native header)
 ├── components/
@@ -78,7 +80,8 @@ src/
 ├── config/
 │   └── app.config.ts       # APP_CONFIG (date locale en-IN, reminder time 9:00) + DEFAULT_SETTINGS
 ├── lib/                    # format.ts (money, originalMoney/moneyIn/symbolIn, totalText, excludedNote, ratesNote,
-│                           # displayDate, displayPeriod, monthLabel, relativeDays, timeOfDay), hooks/useToday
+│                           # displayDate, displayPeriod, monthLabel, relativeDays, timeOfDay), hooks/useToday,
+│                           # navigation.ts (singleParam route-param guard, goBackOrHome)
 ├── data/
 │   ├── storage/            # KeyValueStorage interface, AsyncStorage + in-memory adapters
 │   ├── persistence/        # migrate(): versioned-data migration runner
@@ -103,8 +106,9 @@ src/
 │   │                       # subscriptionList.ts (search/filter/sort view model)
 │   ├── home/               # screens/, components/ (StatCard), hooks/useDashboard, dashboard.ts (view model)
 │   ├── insights/           # screens/, hooks/useInsights, insights.ts (ranges + view model)
-│   └── settings/           # screens/, components/ (Appearance, Currency, Reminder rows, SettingChoices, notice),
+│   ├── settings/           # screens/, components/ (Appearance, Currency, Reminder rows, SettingChoices, notice),
 │                           # hooks/ (useSaveSettings, useDataManagement), backupFiles.ts (file/picker/share adapter)
+│   └── errors/             # screens/ErrorFallbackScreen (root error boundary UI), screens/NotFoundScreen
 ├── notifications/          # reminderRequests (text, data, signature), reminderScheduler (expo adapter),
 │                           # syncReminders, appReminders (shared sync + clearReminderNotifications),
 │                           # reminderPermission (store), notificationSetup (channel, handler),
@@ -151,7 +155,22 @@ Planned additions: `components/form/`.
 - Subscription screens live under `/subscription/...` (singular) so they never collide with the `/subscriptions` tab.
 - Navigate with `useRouter()` (mockable in tests) and typed hrefs, e.g.
   `router.push({ pathname: '/subscription/[id]', params: { id } })`. Route files read params with
-  `useLocalSearchParams` and pass them as props to the feature screen.
+  `useLocalSearchParams` and pass them as props to the feature screen. Params from links are untrusted: the
+  `[id]` routes pass `singleParam(id)` (`@/lib/navigation`), which is `null` when the id is missing, blank or
+  repeated (an array); the screens take `id: string | null` and show "Subscription not found" for `null` or an unknown
+  id. Their "Go back" uses `goBackOrHome(router)`: back when there is history, else `router.replace('/')` (a deep
+  link opened on a cold start has nothing to go back to).
+- **Crash resilience** (Phase 8A): the root layout exports Expo Router's `ErrorBoundary`, which wraps the root layout
+  itself, so any render error in the app shows `ErrorFallbackScreen` instead of a blank/crashed app. It renders
+  **outside** the layout's providers, so it brings its own `ThemeProvider` (saved theme setting; Inter only if already
+  loaded) and status bar. Users see "Something went wrong" (danger `EmptyState`) and **Try again**, which calls
+  Expo Router's `retry()` (clears the error and re-renders the layout; a persistent error shows the fallback again).
+  No error text or stack is ever shown on screen; `logRenderError` logs the error and its stack with `console.error`
+  (Metro in development, logcat on device builds). Event-handler and async errors aren't render errors: they keep
+  their own handling (alerts, store `error`).
+- **Not found**: `src/app/+not-found.tsx` renders `NotFoundScreen` (themed, no header): "Page not found", **Go to
+  Home** (`router.replace('/')`) always, plus **Go back** only when `useCanGoBack()` is true (never call
+  `router.canGoBack()` during render — Expo Router warns that it can be stale). Unknown `subtrack://` links land here.
 - Typed routes are generated into `.expo/types/router.d.ts` by `npx expo start` (not by `expo export`).
   After adding a route, run the dev server once before `npm run typecheck`.
 
@@ -274,7 +293,8 @@ quotes)` fetches only the pairs needed (display currency → other currencies in
   as a substring ignoring case, accents and extra whitespace (`normalizeSearchText`). Status and category are
   single-select. Sorts have a fixed direction: **Next payment** (default) — soonest `nextDueDate` first, so overdue
   leads; rows without one (cancelled subscriptions) go last; **Name** A–Z (`Intl.Collator`, base sensitivity, numeric);
-  **Price** — highest `yearlyCost` first so cycles compare fairly. Name and Price mix statuses; every sort breaks
+  **Price** — highest yearly cost first, converted to the display currency (no rate → last), so cycles and
+  currencies compare fairly. Name and Price mix statuses; every sort breaks
   ties by name, then id. Counts are dynamic: status counts within search + category, category counts within
   search + status. Category options come from **all** subscriptions (never from the filtered rows) plus the selected
   one, so they don't disappear while filtering. Next due dates are computed once per row, not per comparison. UI:
@@ -384,6 +404,10 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
   `subscriptionStore.setState(...)` / `settingsStore.setState(...)` in `beforeEach`. Settings screen tests replace
   `../backupFiles` with a fake (`share`, `pick`); press handlers that open alerts return nothing, so `fireEvent`
   doesn't wait on an unanswered alert.
+- Error boundary / not-found: `src/features/errors/errorRoutes.test.tsx` mounts the **real** root `ErrorBoundary`
+  and `+not-found` route with `renderRouter` (`expo-router/testing-library`) around a minimal test layout (fallback,
+  no details shown, logging, retry recovery, unknown deep link → Home, in-app → Go back). `console.error` is
+  silenced there because React also logs caught errors.
 - Persistence across restarts: `src/store/persistence.test.ts` builds two stores over the same mocked storage.
 - Exchange rates: no test touches the network. The client is tested with a fake `fetch`; the store with a fake
   `ExchangeRateClient`; screens that convert set `exchangeRateStore.setState({ cache })` (restore it afterwards); the
@@ -397,7 +421,9 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
   Phase 6 status on an Android device (EAS development build): the implementation and the notification
   infrastructure (permission prompt, `payment-reminders` channel, local delivery, icon) are verified; **pending**
   end-to-end checks: a real billing reminder firing at its scheduled time, and tapping it opening the subscription's
-  details (warm and cold start).
+  details (warm and cold start). Phases 7 and 7.1 were tested on an Android device with a development APK: settings,
+  backup import/export, recovery, Clear All, currency switching, rate refresh (live Frankfurter) and the converted
+  Subscriptions list.
 
 ## Dependency notes
 
@@ -439,10 +465,63 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
 - [x] Phase 6 — Reminders (expo-notifications, development build) — implementation and Android notification
       infrastructure verified on device; billing-reminder delivery and tap → subscription details still pending
       end-to-end device verification (see Testing)
-- [ ] Phase 7 — Settings: currency, theme, default reminder, JSON export/import, clear data — implemented and
-      tested; pending verification on an Android development build (rebuilt with the new native modules)
-- [ ] Phase 7.1 — Currency conversion: per-record currencies (data v3, existing records → INR), Frankfurter v2
-      rates (cached, 12 h refresh, 48 h stale, 5 min backoff), converted totals with excluded amounts — implemented
-      and tested; pending verification on a device
-- [ ] Phase 8 — Polish & release prep: a11y, error boundary, icons/splash, EAS profiles
+- [x] Phase 7 — Settings and data management (commit `b188a4a`, pushed): display currency, theme (System/Light/Dark),
+      default reminder lead time, JSON backup export/import (all-or-nothing validation, pre-import snapshots), data
+      recovery (recovery copies disclosed on export, newer-version settings protection) and Clear All. Development APK
+      installed and these features tested on an Android device.
+- [x] Phase 7.1 — Currency conversion (commit `0c4b00e`, pushed): Frankfurter v2 rates, original currency kept on
+      every subscription and payment (data v3, existing records → INR), cached rates (12 h refresh, 48 h stale, 5 min
+      backoff), offline and missing-rate handling (excluded amounts, never shown with the display symbol),
+      currency-aware spending maths. Currency switching, rate refresh and the Subscriptions list display tested on an
+      Android device; the Frankfurter integration works on device.
+- [ ] **Phase 8 — Polish & release preparation (in progress)** — see "Phase 8 plan" below.
+  - [x] Phase 8A — Crash resilience (uncommitted): root `ErrorBoundary` with themed fallback and Try again,
+        `+not-found` route, `[id]` route-param guards with a safe "Go back" (audit items 1, 10, 16). Pending device
+        checks: force a render error on a development build (fallback in light and dark, Try again), and open an
+        unknown link (`subtrack://does-not-exist`) and a malformed subscription link (`subtrack://subscription/%20`)
+        on a cold start, e.g. with `adb shell am start -a android.intent.action.VIEW -d <url>`.
 - [ ] Phase 9 — Backend, auth, cloud sync
+
+### Phase 8 plan (from the pre-Phase-8 audit)
+
+Findings by priority:
+
+- **Critical**: (1) no error boundary — a render error crashes/blanks a release build (export `ErrorBoundary` from
+  the root layout); (2) app icon, adaptive icon and splash are still Expo template placeholders; (3) `eas.json` has
+  only `development` — add `preview` (APK) and `production` (AAB, auto-incremented versionCode with the remote
+  version source), set the app version, add submit config; (4) Phase 6 end-to-end checks still pending (a real
+  billing reminder firing; tap → details, warm and cold start).
+- **High**: (5) no splash configuration (`expo-splash-screen` plugin; keep the native splash until settings load —
+  the root layout currently renders nothing meanwhile); (6) `BarChart` is `accessibilityRole="image"` with no label,
+  `ProgressBar` has no value; (7) `ListItem` subtitle/caption are `numberOfLines={1}` — long captions (e.g. converted
+  list rows) truncate at large font scales; (8) privacy policy, Play Data safety answers (no data collected; only
+  currency codes sent to frankfurter.dev) and a review of merged Android permissions (`android.blockedPermissions`);
+  (9) decide on Android Auto Backup (AsyncStorage, recovery copies and the rate cache are backed up by default).
+- **Medium**: (10) no `+not-found` route (unknown `subtrack://` links show the default unthemed screen); (11)
+  section titles aren't headers, failed saves and rate-state changes aren't announced; (12) `useConversion` computes
+  `stale` inside a memo, so it doesn't flip at 48 h while the app stays foregrounded; (13) verify contrast (AA, both
+  themes) and touch targets (`IconButton` relies on `hitSlop={4}`); (14) test gaps: `DateField` Android path,
+  `useDataManagement` failure branches, `notificationSetup`, root-layout start-up order; (15) optionally embed Inter
+  with the `expo-font` config plugin.
+- **Low**: (16) guard route params (`id` may be missing or an array on a malformed link); (17) a single logging
+  helper for the `console.warn` calls; (18) decide `supportsTablet` (portrait-only); (19) exclude barrel `index.ts`
+  files from coverage.
+
+Implementation order:
+
+1. ~~Crash resilience: root `ErrorBoundary`, `+not-found` route, tests~~ — done in Phase 8A (with item 16).
+2. Branding: final icon, adaptive icon (foreground/background/monochrome), splash config + hide after settings load.
+3. Accessibility pass: chart summaries, progress values, headers, announcements, font-scale wrapping, contrast and
+   touch targets, then a TalkBack check.
+4. Small fixes: stale flag recomputation (12). (Route-param guards (16) were done in Phase 8A.)
+5. Test gaps (14).
+6. Android release config: version, Auto Backup decision, permissions review, tablet decision.
+7. EAS `preview` / `production` / submit profiles.
+8. Device verification on a preview build: Phase 6 reminder end-to-end checks, rates offline/stale behaviour,
+   v2 → v3 upgrade, dark mode, 200% font scale, TalkBack.
+9. Store readiness: privacy policy, Data safety, listing and screenshots; update this roadmap.
+
+Deferred to Phase 9 (backend/cloud sync): accounts and multi-device sync (with conflict handling — the single
+envelope design needs revisiting), server-side or historical exchange rates (per-payment-date conversion), server
+push, crash reporting/analytics, a restore UI for recovery copies and cloud-kept backups, per-subscription reminder
+times and a saved sort preference.

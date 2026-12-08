@@ -7,7 +7,12 @@ import { buildSubscription } from '@/test/subscriptionFixtures';
 
 import { RecordPaymentScreen } from './RecordPaymentScreen';
 
-const mockRouter = { push: jest.fn(), back: jest.fn() };
+const mockRouter = {
+  push: jest.fn(),
+  back: jest.fn(),
+  replace: jest.fn(),
+  canGoBack: jest.fn(() => true),
+};
 
 jest.mock('expo-router', () => ({ useRouter: () => mockRouter }));
 jest.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 100 }));
@@ -116,6 +121,12 @@ describe('RecordPaymentScreen', () => {
   it('shows not-found and loading states', async () => {
     await renderWithProviders(<RecordPaymentScreen id="missing" />);
     expect(screen.getByText('Subscription not found')).toBeOnTheScreen();
+
+    await renderWithProviders(<RecordPaymentScreen id={null} />);
+    expect(screen.getByText('Subscription not found')).toBeOnTheScreen();
+    mockRouter.canGoBack.mockReturnValueOnce(false);
+    await fireEvent.press(screen.getByRole('button', { name: 'Go back' }));
+    expect(mockRouter.replace).toHaveBeenCalledWith('/');
 
     subscriptionStore.setState({ status: 'loading' });
     await renderWithProviders(<RecordPaymentScreen id="n" />);
