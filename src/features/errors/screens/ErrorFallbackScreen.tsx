@@ -1,4 +1,5 @@
 import { isLoaded } from 'expo-font';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -34,6 +35,11 @@ export function ErrorFallbackScreen({ error, retry }: ErrorFallbackProps) {
   useEffect(() => {
     logRenderError(error);
   }, [error]);
+
+  // An error before the app was ready would leave the native splash covering this screen.
+  useEffect(() => {
+    SplashScreen.hide();
+  }, []);
 
   return (
     <ThemeProvider fontsLoaded={fontsLoaded} preference={preference}>

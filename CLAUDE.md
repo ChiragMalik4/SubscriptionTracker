@@ -69,7 +69,7 @@ Built incrementally — folders are created when the first real file needs them,
 src/
 ├── app/                    # Expo Router
 │   ├── _layout.tsx         # Fonts + ThemeProvider + root Stack (themed native headers) + store hydration
-│   │                       # + root ErrorBoundary export
+│   │                       # + root ErrorBoundary export + native splash hold/hide
 │   ├── +not-found.tsx      # Unknown routes / deep links → NotFoundScreen
 │   ├── (tabs)/             # js-tabs: index (Home), subscriptions, insights, settings
 │   └── subscription/       # new, [id]/index (details), [id]/edit, [id]/payment — stack screens (native header)
@@ -116,7 +116,8 @@ src/
 ├── store/                  # subscriptionStore / settingsStore / exchangeRateStore (factories, testable) +
 │                           # useSubscriptionStore / useSettingsStore / useExchangeRateStore (app instances; rate sync,
 │                           # useConversion), dataManagement (export, import, clear all)
-├── test/                   # Test-only: fixtures, renderWithProviders, expoNotificationsMock
+├── test/                   # Test-only: fixtures, renderWithProviders, expoNotificationsMock,
+│                           # rootLayout.test.tsx (start-up order; kept out of src/app/)
 └── theme/                  # colors, spacing, shape (radius/elevation), typography, fonts, ThemeProvider
 ```
 
@@ -128,6 +129,23 @@ Planned additions: `components/form/`.
 - Never hard-code colours, sizes or font styles in features: use `useTheme()` / `useThemedStyles(createStyles)`
   with `createStyles` defined at module scope, and the `Text` variants (`display`, `h1`–`h3`, `body`, `bodySmall`, `caption`).
 - Icons: Ionicons only, through `<Icon>`; outline glyphs, filled for the selected tab.
+- **App icon & splash** (Phase 8B): the approved concept is `assets/branding/subtrack-icon-source.png` (calendar +
+  circular renewal arrows, white on a lavender→purple diagonal gradient). It is a **retained branding asset**: kept
+  in the repository (version-controlled) as the source of truth for every icon and splash asset, but not referenced
+  by `app.json` or code, so it is never bundled into the app. Don't delete, resize or re-export it. It is a
+  reference only — its white canvas, drop shadow and rounded plate are **not** part of any launcher asset. The
+  shipped assets were derived from it, not redrawn: the white symbol was extracted as an anti-aliased alpha mask
+  and the plate's gradient fitted by least squares (top-left ≈ `#D790FF` → centre `#9559E2` → bottom-right `#5321B9`), keeping the approved proportion
+  (symbol width = 64.3% of the plate) and its optical position (slightly above centre). All 1024 × 1024:
+  `assets/icon.png` (full-bleed gradient + white symbol, opaque — iOS and legacy Android apply their own mask);
+  `android-icon-foreground.png` (white symbol on transparency, sized to 64.3% of the 72 dp visible area; its
+  farthest pixel is 258 px from the centre, inside the 313 px 66 dp safe circle); `android-icon-background.png`
+  (gradient only, same size as the foreground, as Expo requires; `backgroundColor` `#9559E2` is the fallback);
+  `android-icon-monochrome.png` (same geometry as the foreground, white on transparency — Android 13+ tints it);
+  `splash-icon.png` (same geometry; fits the Android 12+ splash icon circle). Re-derive them from the source rather
+  than editing them by hand. `favicon.png` (web, unused) and `notification-icon.png` (Phase 6) are unchanged.
+  Splash (`expo-splash-screen` plugin): white symbol, `imageWidth` 200, background `#8B5CF6` (light primary) and
+  `#2E1065` (deep violet) in dark mode.
 - Appearance preference (System/Light/Dark) is the saved `theme` setting: the root layout passes it to
   `ThemeProvider` (controlled `preference`); without that prop (tests) the provider keeps it in local state.
   Settings rows change it through the settings store, not `setPreference`.
@@ -328,7 +346,12 @@ blocked` (provisional iOS counts as granted), re-read on start and on foreground
   via `getLastNotificationResponse`, each response handled once).
 - **Hydration**: `useHydrateSettings()` and `useHydrateSubscriptions()` in the root layout load saved settings,
   subscriptions and payments once at startup; the first frame waits for fonts and settings (so the saved theme
-  applies immediately).
+  applies immediately). Meanwhile the **native splash** stays up: `SplashScreen.preventAutoHideAsync()` runs once at
+  module scope in the root layout, and an effect calls `SplashScreen.hide()` once fonts are loaded (or failed) and
+  settings are `ready` (or `error`) — i.e. after the first real frame is committed. Never hide it earlier (the layout
+  renders `null` until then) and never call `preventAutoHideAsync` inside a component. `ErrorFallbackScreen` also
+  hides it, so an error during start-up is never covered by the splash. Expo Go and development builds don't show the
+  configured splash faithfully: judge it on a preview/production build.
 - **Settings** (`domain/settings`, `data/settings`, `store/settingsStore`): `{ currency, theme, reminderDaysBefore }`
   in `{ version: 1, settings }` under `subtrack/settings`, saved pessimistically (`update` persists, then applies; updates run one at a time and are refused while
   the stored settings aren't loaded, so defaults are never saved over them;
@@ -408,6 +431,10 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
   and `+not-found` route with `renderRouter` (`expo-router/testing-library`) around a minimal test layout (fallback,
   no details shown, logging, retry recovery, unknown deep link → Home, in-app → Go back). `console.error` is
   silenced there because React also logs caught errors.
+- Start-up order: `src/test/rootLayout.test.tsx` renders the **real** root layout with `renderRouter`, with
+  `expo-splash-screen`, `useFonts`, hydration and background syncs mocked and the settings store driven directly:
+  `preventAutoHideAsync` at import, splash kept while fonts or settings load, hidden exactly once when both are
+  ready (also with a font failure and unreadable settings), and hidden by the error fallback.
 - Persistence across restarts: `src/store/persistence.test.ts` builds two stores over the same mocked storage.
 - Exchange rates: no test touches the network. The client is tested with a fake `fetch`; the store with a fake
   `ExchangeRateClient`; screens that convert set `exchangeRateStore.setState({ cache })` (restore it afterwards); the
@@ -444,6 +471,9 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
 - `expo-notifications` (~58.1): local reminders. Config plugin in `app.json` (white 96 px `notification-icon.png`,
   primary tint, `enableRemoteNotifications: false`). Import enums by name (`import { AndroidImportance } ...`):
   eslint-plugin-import's namespace check can't follow them.
+- `expo-splash-screen` (~58.0.15): native splash config plugin (`app.json`) and `preventAutoHideAsync`/`hide` in the
+  root layout. Expo Router only holds the splash when this native module is present — without it the app showed a
+  blank frame while fonts and settings loaded. Native module: the **development build must be rebuilt**.
 - `expo-dev-client` (~58.0) + `eas.json` `development` profile (internal APK). App ids: `com.chiragmalik.subtrack`
   (Android package and iOS bundle identifier — permanent once published).
 - `expo-document-picker` (~58.0), `expo-file-system` (~58.0, the `File`/`Paths` API) and `expo-sharing` (~58.0,
@@ -475,11 +505,18 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
       currency-aware spending maths. Currency switching, rate refresh and the Subscriptions list display tested on an
       Android device; the Frankfurter integration works on device.
 - [ ] **Phase 8 — Polish & release preparation (in progress)** — see "Phase 8 plan" below.
-  - [x] Phase 8A — Crash resilience (uncommitted): root `ErrorBoundary` with themed fallback and Try again,
+  - [x] Phase 8A — Crash resilience (commit `3ab6b0d`): root `ErrorBoundary` with themed fallback and Try again,
         `+not-found` route, `[id]` route-param guards with a safe "Go back" (audit items 1, 10, 16). Pending device
         checks: force a render error on a development build (fallback in light and dark, Try again), and open an
         unknown link (`subtrack://does-not-exist`) and a malformed subscription link (`subtrack://subscription/%20`)
         on a cold start, e.g. with `adb shell am start -a android.intent.action.VIEW -d <url>`.
+  - [x] Phase 8B — Branding & splash (uncommitted) — **implementation complete; device verification pending**:
+        app icon, adaptive icon (foreground/background/monochrome) and splash derived from the approved concept;
+        `expo-splash-screen` added, splash held until fonts and settings are ready (audit items 2 and 5; the
+        root-layout start-up order part of 14). Pending device checks on a **preview build** (the splash isn't
+        faithful in Expo Go or development builds): launcher icon under several launcher masks, themed (monochrome)
+        icon on Android 13+, splash in light and dark mode, no blank frame between the splash and the first screen,
+        and a cold start from a reminder tap.
 - [ ] Phase 9 — Backend, auth, cloud sync
 
 ### Phase 8 plan (from the pre-Phase-8 audit)
@@ -510,7 +547,8 @@ Findings by priority:
 Implementation order:
 
 1. ~~Crash resilience: root `ErrorBoundary`, `+not-found` route, tests~~ — done in Phase 8A (with item 16).
-2. Branding: final icon, adaptive icon (foreground/background/monochrome), splash config + hide after settings load.
+2. ~~Branding: final icon, adaptive icon (foreground/background/monochrome), splash config + hide after settings
+   load~~ — done in Phase 8B.
 3. Accessibility pass: chart summaries, progress values, headers, announcements, font-scale wrapping, contrast and
    touch targets, then a TalkBack check.
 4. Small fixes: stale flag recomputation (12). (Route-param guards (16) were done in Phase 8A.)

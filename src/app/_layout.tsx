@@ -5,8 +5,9 @@ import {
   Stack,
   useRouter,
 } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 
 import { NavigationBackdrop } from '@/components/navigation/NavigationBackdrop';
 import { toNavigationTheme } from '@/components/navigation/navigationTheme';
@@ -19,6 +20,10 @@ import { settingsStore, useHydrateSettings, useSettingsStore } from '@/store/use
 import { useHydrateSubscriptions } from '@/store/useSubscriptionStore';
 import { ThemeProvider, useTheme } from '@/theme';
 import { appFonts } from '@/theme/fonts';
+
+// Keep the native splash until fonts and settings are ready (called once, at module scope, as the
+// docs require); `RootLayout` hides it.
+SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 // Reminders arriving while the app is open still show as a banner.
 configureNotificationHandler();
@@ -95,10 +100,16 @@ export default function RootLayout() {
   // Keep exchange rates for the currencies in use cached and recent (no requests with one currency).
   useExchangeRateSync();
 
-  // Hold the first frame until Inter is ready (on failure fall back to the system font) and the
-  // saved settings are read, so the first frame already uses the saved theme.
+  // Hold the first frame (behind the native splash) until Inter is ready (on failure fall back to
+  // the system font) and the saved settings are read, so the first frame already uses the saved
+  // theme. Then hide the splash: the effect runs after that frame is committed.
   const settingsRead = settingsStatus === 'ready' || settingsStatus === 'error';
-  if ((!fontsLoaded && !fontError) || !settingsRead) {
+  const ready = (fontsLoaded || Boolean(fontError)) && settingsRead;
+  useEffect(() => {
+    if (ready) SplashScreen.hide();
+  }, [ready]);
+
+  if (!ready) {
     return null;
   }
 
