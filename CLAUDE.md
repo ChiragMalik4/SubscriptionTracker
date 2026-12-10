@@ -480,9 +480,9 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
 - Run on device: Expo Go on Android for ordinary UI work (local notifications work there too); the **development
   build** is the reference for notification testing (delivery, channel, icon, taps from a killed app, reboot).
   Phase 6 status on an Android device (EAS development build): the implementation and the notification
-  infrastructure (permission prompt, `payment-reminders` channel, local delivery, icon) are verified; **pending**
-  end-to-end checks: a real billing reminder firing at its scheduled time, and tapping it opening the subscription's
-  details (warm and cold start). Phases 7 and 7.1 were tested on an Android device with a development APK: settings,
+  infrastructure (permission prompt, `payment-reminders` channel, local delivery, icon) and tapping a reminder opening
+  the subscription's details (warm start: app running in the background; cold start: app not running) are verified;
+  **pending** end-to-end check: a real billing reminder firing at its scheduled time. Phases 7 and 7.1 were tested on an Android device with a development APK: settings,
   backup import/export, recovery, Clear All, currency switching, rate refresh (live Frankfurter) and the converted
   Subscriptions list.
 
@@ -533,8 +533,8 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
 - [x] Phase 4.1 — Manual payment tracking, payment history, Insights integration, cancellation and deletion behaviour
 - [x] Phase 5 — Search, filter, sort
 - [x] Phase 6 — Reminders (expo-notifications, development build) — implementation and Android notification
-      infrastructure verified on device; billing-reminder delivery and tap → subscription details still pending
-      end-to-end device verification (see Testing)
+      infrastructure verified on device, and tap → subscription details verified (warm and cold start);
+      billing-reminder delivery at its scheduled time still pending end-to-end device verification (see Testing)
 - [x] Phase 7 — Settings and data management (commit `b188a4a`, pushed): display currency, theme (System/Light/Dark),
       default reminder lead time, JSON backup export/import (all-or-nothing validation, pre-import snapshots), data
       recovery (recovery copies disclosed on export, newer-version settings protection) and Clear All. Development APK
@@ -550,17 +550,31 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
         checks: force a render error on a development build (fallback in light and dark, Try again), and open an
         unknown link (`subtrack://does-not-exist`) and a malformed subscription link (`subtrack://subscription/%20`)
         on a cold start, e.g. with `adb shell am start -a android.intent.action.VIEW -d <url>`.
-  - [x] Phase 8B — Branding & splash (commit `29d9a3e`) — **implementation complete; device verification pending**:
+  - [x] Phase 8B — Branding & splash (commit `29d9a3e`) — **implementation complete; device verification completed**:
         app icon, adaptive icon (foreground/background/monochrome) and splash derived from the approved concept;
         `expo-splash-screen` added, splash held until fonts and settings are ready (audit items 2 and 5; the
-        root-layout start-up order part of 14). Pending device checks on a **preview build** (the splash isn't
-        faithful in Expo Go or development builds): launcher icon under several launcher masks, themed (monochrome)
-        icon on Android 13+, splash in light and dark mode, no blank frame between the splash and the first screen,
-        and a cold start from a reminder tap.
-  - [x] Phase 8B.1 — Historical spending & monthly payment history (uncommitted) — **implementation complete;
-        device verification pending**: Insights "Month" range browsable month by month (current month by default, no
+        root-layout start-up order part of 14). All device checks on a **preview build** (the splash isn't
+        faithful in Expo Go or development builds) completed and verified: ✓ launcher icon under several launcher
+        masks, ✓ themed (monochrome) icon on Android 13+, ✓ splash in light and dark mode, ✓ no blank frame between
+        the splash and the first screen, and ✓ a cold start from a reminder tap.
+  - [x] Phase 8B.1 — Historical spending & monthly payment history (Completed — commit `6f38de9`) — **implementation complete;
+        device verification completed**: Insights "Month" range browsable month by month (current month by default, no
         future months, back to the earliest recorded payment), total paid, category breakdown, paid records and
         failed attempts listed separately (see "Month history"). No new dependency or persistence change.
+  - [ ] Phase 8C — Accessibility & UI polish — **Skipped / deferred** (not implemented; scope kept for reference):
+        implementation-order step 3 — chart summaries and progress values (audit item 6), font-scale wrapping of
+        `ListItem` subtitles/captions (7), section headers and announcements for failed saves and rate-state changes
+        (11), contrast (AA, both themes) and touch targets (13), then a TalkBack check.
+  - [ ] **Phase 8D — Reliability improvements (next, not started)**: implementation-order steps 4 and 5 — stale flag
+        recomputation in `useConversion` (audit item 12) and the test gaps (14).
+        **Subscription lifecycle improvements** (added to 8D's scope):
+    - _Active subscriptions_: Cancel subscription unchanged; "Delete subscription" renamed **Permanently delete
+      subscription**, with its existing behaviour (deletes the subscription and all its payment records).
+    - _Cancelled subscriptions_: "Delete subscription" replaced by **Remove subscription from the list**, plus a
+      separate **Permanently delete subscription**. Removing keeps every payment record and its snapshots, and those
+      payments stay visible in monthly Insights after the subscription is gone. Permanently deleting removes the
+      subscription and all its payment records.
+    - _Excluded_: no archive feature, no restoration, no archived-subscriptions screen.
 - [ ] Phase 9 — Backend, auth, cloud sync
 
 ### Phase 8 plan (from the pre-Phase-8 audit)
@@ -570,8 +584,8 @@ Findings by priority:
 - **Critical**: (1) no error boundary — a render error crashes/blanks a release build (export `ErrorBoundary` from
   the root layout); (2) app icon, adaptive icon and splash are still Expo template placeholders; (3) `eas.json` has
   only `development` — add `preview` (APK) and `production` (AAB, auto-incremented versionCode with the remote
-  version source), set the app version, add submit config; (4) Phase 6 end-to-end checks still pending (a real
-  billing reminder firing; tap → details, warm and cold start).
+  version source), set the app version, add submit config; (4) Phase 6 end-to-end checks: tap → details verified
+  (warm and cold start); still pending: a real billing reminder firing at its scheduled time.
 - **High**: (5) no splash configuration (`expo-splash-screen` plugin; keep the native splash until settings load —
   the root layout currently renders nothing meanwhile); (6) `BarChart` is `accessibilityRole="image"` with no label,
   `ProgressBar` has no value; (7) `ListItem` subtitle/caption are `numberOfLines={1}` — long captions (e.g. converted
@@ -594,12 +608,12 @@ Implementation order:
 2. ~~Branding: final icon, adaptive icon (foreground/background/monochrome), splash config + hide after settings
    load~~ — done in Phase 8B.
 3. Accessibility pass: chart summaries, progress values, headers, announcements, font-scale wrapping, contrast and
-   touch targets, then a TalkBack check.
-4. Small fixes: stale flag recomputation (12). (Route-param guards (16) were done in Phase 8A.)
-5. Test gaps (14).
+   touch targets, then a TalkBack check. — Phase 8C, skipped / deferred.
+4. Small fixes: stale flag recomputation (12). (Route-param guards (16) were done in Phase 8A.) — Phase 8D.
+5. Test gaps (14). — Phase 8D.
 6. Android release config: version, Auto Backup decision, permissions review, tablet decision.
 7. EAS `production` / submit profiles (`preview` was added for Phase 8B device verification).
-8. Device verification on a preview build: Phase 6 reminder end-to-end checks, rates offline/stale behaviour,
+8. Device verification on a preview build: Phase 6 scheduled billing-reminder delivery, rates offline/stale behaviour,
    v2 → v3 upgrade, dark mode, 200% font scale, TalkBack.
 9. Store readiness: privacy policy, Data safety, listing and screenshots; update this roadmap.
 
