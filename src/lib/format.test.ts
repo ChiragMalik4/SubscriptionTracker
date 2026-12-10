@@ -5,6 +5,7 @@ import {
   money,
   moneyIn,
   monthLabel,
+  monthTitle,
   originalMoney,
   ratesNote,
   relativeDays,
@@ -28,6 +29,7 @@ describe('format', () => {
     expect(displayDate('2026-04-07')).toBe('7 Apr 2026');
     expect(monthLabel('2026-04-30')).toBe('Apr');
     expect(monthLabel('2026-04-30', 'narrow')).toBe('A');
+    expect(monthTitle('2026-04-30')).toBe('April 2026');
     expect(displayPeriod('2026-03-01', '2026-03-05')).toBe('1 Mar 2026 – 5 Mar 2026');
     expect(displayPeriod('2026-03-01', '2026-03-01')).toBe('1 Mar 2026');
   });

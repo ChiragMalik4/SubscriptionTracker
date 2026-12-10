@@ -1,7 +1,7 @@
 import { type Conversion, type RateTable } from '@/domain/money/exchange';
 import { buildFailedPayment, buildPaidPayment } from '@/test/paymentFixtures';
 
-import { monthlyPaid, paidByCategory, paidInRange } from './paymentSpending';
+import { monthlyPaid, paidByCategory, paidInRange, paymentsBetween } from './paymentSpending';
 
 const INR: Conversion = { to: 'INR', rates: null };
 const inr = (amount: number) => ({ amount, unconverted: {}, complete: true });
@@ -34,6 +34,69 @@ describe('paidInRange', () => {
 
   it('is 0 without payments', () => {
     expect(paidInRange([], '2026-01-01', '2026-12-31', INR)).toEqual(inr(0));
+  });
+});
+
+describe('paymentsBetween', () => {
+  it('lists successful payments by the date the money moved, never the due date', () => {
+    // 'b' was due in January but paid on 2 Feb: it belongs to February only.
+    expect(paymentsBetween(payments, '2026-01-01', '2026-01-31').paid.map((p) => p.id)).toEqual([
+      'a',
+    ]);
+    expect(paymentsBetween(payments, '2026-02-01', '2026-02-28').paid.map((p) => p.id)).toEqual([
+      'c',
+      'b',
+    ]);
+  });
+
+  it('lists failed attempts separately, by attempt date, and keeps them out of the totals', () => {
+    const march = paymentsBetween(payments, '2026-03-01', '2026-03-31');
+    expect(march.failed.map((p) => p.id)).toEqual(['d']);
+    expect(march.paid.map((p) => p.id)).toEqual(['e']);
+    const total = march.paid.reduce((sum, p) => sum + p.amount, 0);
+    expect(paidInRange(payments, '2026-03-01', '2026-03-31', INR).amount).toBe(total);
+  });
+
+  it('includes both ends of the range, including 29 February', () => {
+    const edges = [
+      buildPaidPayment({ id: 'first', paidOn: '2024-02-01' }),
+      buildPaidPayment({ id: 'leap', paidOn: '2024-02-29' }),
+      buildPaidPayment({ id: 'after', paidOn: '2024-03-01' }),
+      buildFailedPayment({ id: 'before', attemptedOn: '2024-01-31' }),
+      buildFailedPayment({ id: 'last', attemptedOn: '2024-02-29' }),
+    ];
+    const february = paymentsBetween(edges, '2024-02-01', '2024-02-29');
+    expect(february.paid.map((p) => p.id)).toEqual(['leap', 'first']);
+    expect(february.failed.map((p) => p.id)).toEqual(['last']);
+  });
+
+  it('orders the most recent first, then by due date, then by when recorded', () => {
+    const sameDay = [
+      buildPaidPayment({ id: 'old', dueDate: '2026-01-01', paidOn: '2026-03-10' }),
+      buildPaidPayment({
+        id: 'early',
+        dueDate: '2026-02-01',
+        paidOn: '2026-03-10',
+        createdAt: '2026-03-10T08:00:00.000Z',
+      }),
+      buildPaidPayment({
+        id: 'late',
+        dueDate: '2026-02-01',
+        paidOn: '2026-03-10',
+        createdAt: '2026-03-10T09:00:00.000Z',
+      }),
+      buildPaidPayment({ id: 'newest', paidOn: '2026-03-20' }),
+    ];
+    expect(paymentsBetween(sameDay, '2026-03-01', '2026-03-31').paid.map((p) => p.id)).toEqual([
+      'newest',
+      'late',
+      'early',
+      'old',
+    ]);
+  });
+
+  it('is empty without records in the range', () => {
+    expect(paymentsBetween(payments, '2025-01-01', '2025-12-31')).toEqual({ paid: [], failed: [] });
   });
 });
 

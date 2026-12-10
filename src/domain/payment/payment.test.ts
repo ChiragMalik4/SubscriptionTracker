@@ -1,6 +1,6 @@
 import { buildFailedPayment, buildPaidPayment } from '@/test/paymentFixtures';
 
-import { isPaid, paymentDate, paymentHistory } from './payment';
+import { earliestPaymentDate, isPaid, paymentDate, paymentHistory } from './payment';
 
 describe('payment', () => {
   it('dates a payment by when money moved, and a failure by when it was attempted', () => {
@@ -21,5 +21,16 @@ describe('payment', () => {
       'sub-1',
     );
     expect(history.map((p) => p.id)).toEqual(['feb', 'feb-fail', 'jan']);
+  });
+
+  it('finds the earliest recorded attempt, paid or failed', () => {
+    expect(earliestPaymentDate([])).toBeNull();
+    expect(
+      earliestPaymentDate([
+        buildPaidPayment({ paidOn: '2026-02-09' }),
+        buildFailedPayment({ attemptedOn: '2025-11-30' }),
+        buildPaidPayment({ dueDate: '2025-11-01', paidOn: '2025-12-01' }),
+      ]),
+    ).toBe('2025-11-30');
   });
 });

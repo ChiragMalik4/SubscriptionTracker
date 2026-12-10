@@ -31,6 +31,7 @@ export type Payment = {
 } & PaymentOutcome;
 
 export type PaidPayment = Extract<Payment, { status: 'paid' }>;
+export type FailedPayment = Extract<Payment, { status: 'failed' }>;
 
 /** The initial payment entered with a new subscription; its occurrence is derived. */
 export type InitialPaymentDraft = { amount: MinorUnits; note?: string } & PaymentOutcome;

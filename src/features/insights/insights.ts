@@ -23,7 +23,8 @@ import { type Subscription } from '@/domain/subscription/subscription.types';
 export type InsightsRange = 'month' | 'quarter' | 'year';
 
 export const INSIGHTS_RANGES: readonly { value: InsightsRange; label: string; months: number }[] = [
-  { value: 'month', label: 'This month', months: 1 },
+  // The month range is browsable (`monthHistory.ts`): it starts on the current month.
+  { value: 'month', label: 'Month', months: 1 },
   { value: 'quarter', label: '3 months', months: 3 },
   { value: 'year', label: '12 months', months: 12 },
 ];
@@ -61,8 +62,33 @@ export type Insights = {
    * Still expected by the end of this month — each active subscription's next unpaid occurrence
    * (overdue ones included) at its current price. Kept apart from what has been paid.
    */
-  expected: ConvertedTotal & { count: number; overdueCount: number; by: IsoDate };
+  expected: Expected;
 };
+
+/** Expected (unpaid) occurrences up to the end of the current month. */
+export type Expected = ConvertedTotal & { count: number; overdueCount: number; by: IsoDate };
+
+/**
+ * Each active subscription's next unpaid occurrence (overdue ones included) due by the end of
+ * today's month, at its current price — kept apart from what has been paid.
+ */
+export function expectedThisMonth(
+  subscriptions: readonly Subscription[],
+  payments: readonly Payment[],
+  today: IsoDate,
+  conversion: Conversion,
+): Expected {
+  const monthEnd = monthBounds(today).end;
+  const dueThisMonth = expectedPayments(subscriptions, payments, today).filter(
+    (entry) => compareIsoDates(entry.dueDate, monthEnd) <= 0,
+  );
+  return {
+    ...convertTotals(sumByCurrency(dueThisMonth.map((entry) => entry.subscription)), conversion),
+    count: dueThisMonth.length,
+    overdueCount: dueThisMonth.filter((entry) => entry.overdue).length,
+    by: monthEnd,
+  };
+}
 
 export function buildInsights(
   subscriptions: readonly Subscription[],
@@ -76,11 +102,6 @@ export function buildInsights(
   const total = paidInRange(payments, current.start, current.end, conversion);
   const previousTotal = paidInRange(payments, previous.start, previous.end, conversion);
 
-  const monthEnd = monthBounds(today).end;
-  const dueThisMonth = expectedPayments(subscriptions, payments, today).filter(
-    (entry) => compareIsoDates(entry.dueDate, monthEnd) <= 0,
-  );
-
   return {
     months,
     current,
@@ -91,11 +112,6 @@ export function buildInsights(
     chart: monthlyPaid(payments, today, Math.max(months, MIN_CHART_MONTHS), conversion),
     categories: paidByCategory(payments, current.start, current.end, conversion),
     trend: monthlyPaid(payments, today, TREND_MONTHS, conversion),
-    expected: {
-      ...convertTotals(sumByCurrency(dueThisMonth.map((entry) => entry.subscription)), conversion),
-      count: dueThisMonth.length,
-      overdueCount: dueThisMonth.filter((entry) => entry.overdue).length,
-      by: monthEnd,
-    },
+    expected: expectedThisMonth(subscriptions, payments, today, conversion),
   };
 }

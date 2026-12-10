@@ -183,3 +183,20 @@ export function formatIsoMonth(
   const { year, month } = parse(date);
   return formatter.format(new Date(Date.UTC(year, month - 1, 1)));
 }
+
+const monthYearFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** Month and year, e.g. `formatIsoMonthYear('2026-04-07', 'en-IN')` → "April 2026". */
+export function formatIsoMonthYear(date: IsoDate, locale: string): string {
+  let formatter = monthYearFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+    monthYearFormatters.set(locale, formatter);
+  }
+  const { year, month } = parse(date);
+  return formatter.format(new Date(Date.UTC(year, month - 1, 1)));
+}

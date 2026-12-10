@@ -1,5 +1,10 @@
 import { APP_CONFIG } from '@/config/app.config';
-import { formatIsoDate, formatIsoMonth, type IsoDate } from '@/domain/date/isoDate';
+import {
+  formatIsoDate,
+  formatIsoMonth,
+  formatIsoMonthYear,
+  type IsoDate,
+} from '@/domain/date/isoDate';
 import { type ConvertedTotal, currenciesIn } from '@/domain/money/exchange';
 import {
   CURRENCY_LOCALES,
@@ -101,6 +106,9 @@ export const displayDate = (date: IsoDate) => formatIsoDate(date, APP_CONFIG.loc
 /** "1 Mar 2026 – 5 Mar 2026", or a single date when the period is one day. */
 export const displayPeriod = (start: IsoDate, end: IsoDate) =>
   start === end ? displayDate(start) : `${displayDate(start)} – ${displayDate(end)}`;
+
+/** "April 2026" for the month containing `date`. */
+export const monthTitle = (date: IsoDate) => formatIsoMonthYear(date, APP_CONFIG.locale);
 
 /** "Apr" (or "A" when `narrow`) for the month containing `date`. */
 export const monthLabel = (date: IsoDate, width: 'short' | 'narrow' = 'short') =>

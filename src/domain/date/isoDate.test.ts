@@ -6,6 +6,7 @@ import {
   daysInMonth,
   formatIsoDate,
   formatIsoMonth,
+  formatIsoMonthYear,
   isIsoDate,
   isLeapYear,
   monthBounds,
@@ -175,6 +176,14 @@ describe('formatIsoMonth', () => {
     expect(formatIsoMonth('2026-01-01', 'en-IN')).toBe('Jan');
     expect(formatIsoMonth('2026-12-31', 'en-IN')).toBe('Dec');
     expect(formatIsoMonth('2026-03-15', 'en-IN', 'narrow')).toBe('M');
+  });
+});
+
+describe('formatIsoMonthYear', () => {
+  it('formats the full month name and year for any day of the month, in UTC', () => {
+    expect(formatIsoMonthYear('2026-01-01', 'en-IN')).toBe('January 2026');
+    expect(formatIsoMonthYear('2026-12-31', 'en-IN')).toBe('December 2026');
+    expect(formatIsoMonthYear('2024-02-29', 'en-IN')).toBe('February 2024');
   });
 });
 

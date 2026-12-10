@@ -20,8 +20,8 @@ import {
 } from '@/domain/subscription/spending';
 import { type SubscriptionCategory } from '@/domain/subscription/subscription';
 
-import { isPaid } from './payment';
-import { type PaidPayment, type Payment } from './payment.types';
+import { compareNewestFirst, isPaid, paymentDate } from './payment';
+import { type FailedPayment, type PaidPayment, type Payment } from './payment.types';
 
 /**
  * Historical spending: only successful payments count, attributed to the date the money moved
@@ -34,6 +34,31 @@ function paidBetween(payments: readonly Payment[], from: IsoDate, to: IsoDate): 
     (p): p is PaidPayment =>
       isPaid(p) && compareIsoDates(p.paidOn, from) >= 0 && compareIsoDates(p.paidOn, to) <= 0,
   );
+}
+
+/** Payment records in an inclusive range, split by outcome, each most recent first. */
+export type PaymentRecords = { paid: PaidPayment[]; failed: FailedPayment[] };
+
+/**
+ * The payment records behind a period's history: successful payments by the date the money moved
+ * (`paidOn`, never the due date) and failed attempts by `attemptedOn`, which never count as
+ * spending. The same `paidOn` filter as `paidInRange`, so the records always match the totals.
+ */
+export function paymentsBetween(
+  payments: readonly Payment[],
+  from: IsoDate,
+  to: IsoDate,
+): PaymentRecords {
+  const failed = payments.filter(
+    (p): p is FailedPayment =>
+      !isPaid(p) &&
+      compareIsoDates(paymentDate(p), from) >= 0 &&
+      compareIsoDates(paymentDate(p), to) <= 0,
+  );
+  return {
+    paid: paidBetween(payments, from, to).sort(compareNewestFirst),
+    failed: failed.sort(compareNewestFirst),
+  };
 }
 
 /** Total successfully paid in the inclusive range. */

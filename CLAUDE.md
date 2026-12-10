@@ -99,14 +99,17 @@ src/
 │   ├── date/               # IsoDate (YYYY-MM-DD) arithmetic: addDays/addMonths (month-end clamping), ...
 │   ├── billing/            # Billing cycles, billing dates from an anchor, cost normalisation
 │   ├── subscription/       # Subscription types, statuses, categories, schedule-based spending maths
-│   ├── payment/            # Payment types, schedule (next due, expected, duplicate rules), paid spending
+│   ├── payment/            # Payment types, schedule (next due, expected, duplicate rules), paid spending,
+│   │                       # payment records per period (paymentsBetween)
 │   └── reminder/           # Reminder planning: reminderFor / planReminders (timing, skips, cap)
 ├── features/
 │   ├── subscriptions/      # screens/ (list, add, details, edit, record payment), components/ (form, row),
 │   │                       # hooks/, form/ (subscription + payment form schemas), labels.ts,
 │   │                       # subscriptionList.ts (search/filter/sort view model)
 │   ├── home/               # screens/, components/ (StatCard), hooks/useDashboard, dashboard.ts (view model)
-│   ├── insights/           # screens/, hooks/useInsights, insights.ts (ranges + view model)
+│   ├── insights/           # screens/, hooks/ (useInsights, useMonthHistory), insights.ts (ranges + view model),
+│   │                       # monthHistory.ts (month view model), components/ (MonthInsights, RangeInsights,
+│   │                       # MonthNavigator, SpendSummaryCard, CategoryBreakdown, PaymentRecordList, TrendCard)
 │   ├── settings/           # screens/, components/ (Appearance, Currency, Reminder rows, SettingChoices, notice),
 │                           # hooks/ (useSaveSettings, useDataManagement), backupFiles.ts (file/picker/share adapter)
 │   └── errors/             # screens/ErrorFallbackScreen (root error boundary UI), screens/NotFoundScreen
@@ -302,7 +305,37 @@ quotes)` fetches only the pairs needed (display currency → other currencies in
   never computed on a zero total.
 - **Date ranges** are **period-to-date** (`periodsToDate(today, n)`): from the 1st of the first of n calendar months
   (ending with the current month) to today, compared with the same span n months earlier, its end clamped to
-  shorter months (31 Mar → 28 Feb). Insights ranges: This month (1), 3 months (3), 12 months (12); Home uses 1.
+  shorter months (31 Mar → 28 Feb). Insights ranges: Month (browsable, see below), 3 months (3), 12 months (12);
+  Home uses 1.
+- **Month history** (Phase 8B.1, Insights "Month" range; `features/insights/monthHistory.ts`, `buildMonthHistory`):
+  one calendar month of **recorded payments only** — never billing schedules. Successful payments are grouped by
+  `paidOn` (never `dueDate`), failed attempts by `attemptedOn` (`paymentsBetween` in `domain/payment/paymentSpending`,
+  the same `paidOn` filter as `paidInRange`, so the list always matches the total); each list is newest first
+  (`compareNewestFirst`: date, due date, `createdAt`, id). The **current month** is shown by default and is exactly the
+  old "This month" view (period-to-date, compared with the same days last month, "still expected by …"). A **past
+  month** is the whole month compared with the whole previous month (badge "from the previous month"), with no expected
+  line. Navigation: ‹ › `IconButton`s labelled "Previous month, February 2026" / "Next month, April 2026" and a header
+  month title; next is disabled on the current month (no future months); previous stops at the month of the earliest
+  recorded attempt (`earliestPaymentDate`, paid or failed) or the current month without payments, and is then labelled
+  "No earlier payments". A month change is announced once — Android through the title's `accessibilityLiveRegion`, iOS
+  (no live regions) with `AccessibilityInfo.announceForAccessibility` from `MonthNavigator` — never on first show or
+  on unrelated re-renders. `useMonthHistory` returns `{ history, today }`: navigation (`selectionFor`) uses the same
+  `today` the view model was built with (one `useToday` call). Selection: `InsightsScreen` keeps `selectedMonth: IsoDate | null` — `null` follows the current month (rolls over at
+  midnight), navigating back to the current month stores `null` (`selectionFor`), a chosen month stays chosen and is
+  kept while switching ranges; `resolveMonth` clamps anything later than the current month. The view shows the
+  navigator, the total with its comparison (`SpendSummaryCard`, shared with the 3/12-month ranges, rendered without
+  `chart`), the category breakdown (`CategoryBreakdown`, by each payment's saved category) and the payment lists —
+  **no charts** (no six-month bars, no monthly trend; the 3/12-month ranges keep both); `MonthHistory` has no
+  chart or trend series.
+  **Payments** list rows (`PaymentRecordList`): the **saved** `subscriptionName` and category (renames never rewrite
+  history), "Paid 7 Mar 2026 · Music", amount converted at the latest rates (`convertAmount`) with "US$10.00 as
+  charged", or the original amount with "Not converted" without a rate (never the display symbol). **Failed
+  attempts** are a separate section ("Failed attempt … · Category", "₹1,675.00 · Not counted in spending", Failed
+  badge) and never count. Rows open `/subscription/[id]` only while that subscription is loaded (cancelled ones
+  included); otherwise they stay visible without navigation. Cancelled subscriptions' payments always stay listed.
+  An empty month says "No payments recorded in February 2026." (or "No successful payments …" when only failed
+  attempts exist). Row amounts are rounded one by one while totals round once per currency, so rows can differ from
+  the total by a paisa. 3 and 12 months (`RangeInsights`, `buildInsights`) are unchanged.
 - **History limits**: history exists only from when payments are recorded — upgraded data starts empty and nothing
   is backfilled, so totals before the user starts recording are ₹0. Subscription status changes (cancellation
   dates) and price changes aren't recorded themselves; payments carry the amounts that matter for spending.
@@ -524,6 +557,10 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
         faithful in Expo Go or development builds): launcher icon under several launcher masks, themed (monochrome)
         icon on Android 13+, splash in light and dark mode, no blank frame between the splash and the first screen,
         and a cold start from a reminder tap.
+  - [x] Phase 8B.1 — Historical spending & monthly payment history (uncommitted) — **implementation complete;
+        device verification pending**: Insights "Month" range browsable month by month (current month by default, no
+        future months, back to the earliest recorded payment), total paid, category breakdown, paid records and
+        failed attempts listed separately (see "Month history"). No new dependency or persistence change.
 - [ ] Phase 9 — Backend, auth, cloud sync
 
 ### Phase 8 plan (from the pre-Phase-8 audit)
