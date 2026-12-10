@@ -76,6 +76,17 @@ describe('exchange rate store', () => {
     expect(fetchLatest).toHaveBeenCalledTimes(2);
   });
 
+  it('refreshes rates fetched "in the future" after the clock is turned back', async () => {
+    const { store, fetchLatest, advance } = setup();
+    await store.getState().ensureRates('INR', ['USD']);
+    advance(-HOUR);
+    expect(await store.getState().ensureRates('INR', ['USD'])).toBe('updated');
+    expect(store.getState().cache.INR?.fetchedAt).toBe(
+      new Date(START.getTime() - HOUR).toISOString(),
+    );
+    expect(fetchLatest).toHaveBeenCalledTimes(2);
+  });
+
   it('shares one request between simultaneous calls', async () => {
     const { store, fetchLatest } = setup();
     const outcomes = await Promise.all([
@@ -118,12 +129,37 @@ describe('exchange rate store', () => {
         kind: 'network',
       });
 
-      advance(5 * 60 * 1000 - 1);
+      // 5 minutes, less a 15 s allowance for how long the failed request took.
+      advance(5 * 60 * 1000 - 15 * 1000 - 1);
       expect(await store.getState().ensureRates('INR', ['USD'])).toBe('waiting');
       advance(1);
       expect(await store.getState().ensureRates('INR', ['USD'])).toBe('updated');
       expect(store.getState().failures.INR).toBeUndefined();
       expect(fetchLatest).toHaveBeenCalledTimes(3);
+    });
+
+    it('retries at the next 5-minute sync even when the failed request was slow', async () => {
+      const { store, fetchLatest, advance } = setup();
+      // The sync starts now; the request times out 10 s later, when the failure is recorded.
+      fetchLatest.mockImplementationOnce(() => {
+        advance(10 * 1000);
+        return Promise.reject(new RateFetchError('timeout', 'slow'));
+      });
+      expect(await store.getState().ensureRates('INR', ['USD'])).toBe('failed');
+
+      // The next sync runs 5 minutes after the previous one started.
+      advance(5 * 60 * 1000 - 10 * 1000);
+      expect(await store.getState().ensureRates('INR', ['USD'])).toBe('updated');
+      expect(fetchLatest).toHaveBeenCalledTimes(2);
+    });
+
+    it('doesn’t hold retries back for a failure dated in the future (clock turned back)', async () => {
+      const { store, fetchLatest, advance } = setup();
+      fetchLatest.mockRejectedValueOnce(new RateFetchError('network', 'offline'));
+      await store.getState().ensureRates('INR', ['USD']);
+      advance(-HOUR);
+      expect(await store.getState().ensureRates('INR', ['USD'])).toBe('updated');
+      expect(fetchLatest).toHaveBeenCalledTimes(2);
     });
 
     it('lets the user refresh at once, regardless of age and backoff', async () => {

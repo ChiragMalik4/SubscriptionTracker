@@ -64,6 +64,7 @@ export function serializeBackup(contents: BackupContents, exportedAt: Date): str
         version: SUBSCRIPTIONS_DATA_VERSION,
         subscriptions: contents.subscriptions,
         payments: contents.payments,
+        removedSubscriptionIds: contents.removedSubscriptionIds,
       },
     },
     null,
@@ -97,7 +98,11 @@ export function parseBackup(text: string, { today }: { today: IsoDate }): Backup
   const settings = settingsSchema.safeParse(settingsEnvelope.data.settings);
   if (!settings.success) return fail({ kind: 'invalid-settings' });
 
-  let envelope: { subscriptions: unknown[]; payments: unknown[] };
+  let envelope: {
+    subscriptions: unknown[];
+    payments: unknown[];
+    removedSubscriptionIds: unknown[];
+  };
   try {
     const { version } = persistedVersionSchema.parse(file.data.data);
     const migrations = createSubscriptionMigrations({ today });
@@ -109,7 +114,11 @@ export function parseBackup(text: string, { today }: { today: IsoDate }): Backup
     return fail({ kind: 'invalid-data', problems: null });
   }
 
-  const check = checkDataset(envelope.subscriptions, envelope.payments);
+  const check = checkDataset(
+    envelope.subscriptions,
+    envelope.payments,
+    envelope.removedSubscriptionIds,
+  );
   if (!check.ok) return fail({ kind: 'invalid-data', problems: check.problems });
 
   return {

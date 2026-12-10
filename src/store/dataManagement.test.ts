@@ -44,7 +44,7 @@ const netflix = buildSubscription({ id: 'n', name: 'Netflix' });
 const spotify = buildSubscription({ id: 's', name: 'Spotify' });
 const paid = buildPaidPayment({ id: 'p', subscriptionId: 'n' });
 const data = (subscriptions: unknown[], payments: unknown[] = []) =>
-  JSON.stringify({ version: 3, subscriptions, payments });
+  JSON.stringify({ version: 4, subscriptions, payments, removedSubscriptionIds: [] });
 const settingsData = (settings: unknown, version = 1) => JSON.stringify({ version, settings });
 
 async function setup(
@@ -90,9 +90,32 @@ describe('export', () => {
         settings: MINE,
         subscriptions: [netflix],
         payments: [paid],
+        removedSubscriptionIds: [],
         exportedAt: NOW.toISOString(),
       },
     });
+  });
+
+  it("keeps a removed subscription's payments through export and import", async () => {
+    const cancelled = { ...netflix, status: 'cancelled' as const };
+    const source = await setup({ [SUBSCRIPTIONS_STORAGE_KEY]: data([cancelled, spotify], [paid]) });
+    await source.subscriptions.getState().removeFromList('n');
+    const read = readBackup((await prepareExport(source.deps)).text, NOW);
+    if (read.kind !== 'ready') throw new Error('unreadable');
+    expect(read.backup).toMatchObject({
+      subscriptions: [spotify],
+      payments: [paid],
+      removedSubscriptionIds: ['n'],
+    });
+
+    const target = await setup();
+    await importBackup(target.deps, read.backup);
+    expect(target.subscriptions.getState()).toMatchObject({
+      subscriptions: [spotify],
+      payments: [paid],
+    });
+    const relaunched = await setup(target.memory.snapshot());
+    expect(relaunched.subscriptions.getState().payments).toEqual([paid]);
   });
 
   it('never puts cached exchange rates in the backup', async () => {
@@ -158,8 +181,12 @@ describe('export', () => {
       [SETTINGS_BACKUP_KEY]: 'damaged settings',
       [SETTINGS_NEWER_BACKUP_KEY]: 'newer settings',
     });
-    await subscriptions.getState().replaceAll({ subscriptions: [spotify], payments: [] });
-    await subscriptions.getState().replaceAll({ subscriptions: [netflix], payments: [] });
+    await subscriptions
+      .getState()
+      .replaceAll({ subscriptions: [spotify], payments: [], removedSubscriptionIds: [] });
+    await subscriptions
+      .getState()
+      .replaceAll({ subscriptions: [netflix], payments: [], removedSubscriptionIds: [] });
     await memory.setItem('subtrack/subscriptions/backup-v1', 'v1 data');
 
     const expected = [
@@ -183,7 +210,9 @@ describe('export', () => {
     expect((await prepareExport(deps)).warnings).toEqual([
       header + '• A copy of your data from before your last import',
     ]);
-    await subscriptions.getState().replaceAll({ subscriptions: [spotify], payments: [] });
+    await subscriptions
+      .getState()
+      .replaceAll({ subscriptions: [spotify], payments: [], removedSubscriptionIds: [] });
     expect((await prepareExport(deps)).warnings).toEqual([
       header + '• 2 copies of your data from before your last 2 imports',
     ]);
@@ -191,7 +220,9 @@ describe('export', () => {
 
   it('describes a single pre-import copy', async () => {
     const { deps, subscriptions } = await setup({ [SUBSCRIPTIONS_STORAGE_KEY]: data([netflix]) });
-    await subscriptions.getState().replaceAll({ subscriptions: [spotify], payments: [] });
+    await subscriptions
+      .getState()
+      .replaceAll({ subscriptions: [spotify], payments: [], removedSubscriptionIds: [] });
     expect((await prepareExport(deps)).warnings).toEqual([
       'These recovery copies are kept on this device and won’t be in the exported file:\n' +
         '• A copy of your data from before your last import',
@@ -276,6 +307,32 @@ describe('import', () => {
     expect((error as ImportFailedError).restored).toBe(true);
     expect(memory.snapshot()[SUBSCRIPTIONS_STORAGE_KEY]).toBe(before[SUBSCRIPTIONS_STORAGE_KEY]);
     expect(memory.snapshot()[SETTINGS_STORAGE_KEY]).toBe(before[SETTINGS_STORAGE_KEY]);
+    expect(settings.getState().settings.theme).toBe('light');
+    expect(subscriptions.getState()).toMatchObject({ subscriptions: [netflix], payments: [paid] });
+  });
+
+  it('changes nothing when the settings can’t be replaced', async () => {
+    const backup = await backupOf({
+      [SUBSCRIPTIONS_STORAGE_KEY]: data([spotify]),
+      [SETTINGS_STORAGE_KEY]: settingsData(MINE),
+    });
+    const before = {
+      [SUBSCRIPTIONS_STORAGE_KEY]: data([netflix], [paid]),
+      [SETTINGS_STORAGE_KEY]: settingsData({ ...DEFAULTS, theme: 'light' }),
+    };
+    const { deps, memory, subscriptions, settings } = await setup(before, (storage) => ({
+      ...storage,
+      setItem: (key, value) =>
+        key === SETTINGS_STORAGE_KEY
+          ? Promise.reject(new Error('disk full'))
+          : storage.setItem(key, value),
+    }));
+
+    const error = await importBackup(deps, backup).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ImportFailedError);
+    expect((error as ImportFailedError).restored).toBe(true);
+    expect(((error as ImportFailedError).reason as Error).message).toBe('disk full');
+    expect(memory.snapshot()).toEqual(before);
     expect(settings.getState().settings.theme).toBe('light');
     expect(subscriptions.getState()).toMatchObject({ subscriptions: [netflix], payments: [paid] });
   });

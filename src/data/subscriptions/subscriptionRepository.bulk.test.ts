@@ -28,7 +28,7 @@ const paid = buildPaidPayment({ id: 'p1', subscriptionId: 'n', dueDate: '2026-01
 const failed = buildFailedPayment({ id: 'p2', subscriptionId: 's', dueDate: '2026-01-20' });
 
 const envelope = (subscriptions: unknown[], payments: unknown[] = []) =>
-  JSON.stringify({ version: 3, subscriptions, payments });
+  JSON.stringify({ version: 4, subscriptions, payments, removedSubscriptionIds: [] });
 
 function setup(
   initial: Record<string, string> = {},
@@ -57,6 +57,7 @@ describe('subscription repository — export snapshot', () => {
     expect(await repository.exportSnapshot()).toEqual({
       subscriptions: [netflix],
       payments: [paid],
+      removedSubscriptionIds: [],
       exclusions: { hiddenPayments: 0, invalidRecords: 0, unreadable: false, recoveryCopies: [] },
     });
   });
@@ -95,8 +96,16 @@ describe('subscription repository — export snapshot', () => {
       [SUBSCRIPTIONS_BACKUP_KEY]: 'damaged',
       [migrationBackupKey(1)]: 'v1',
     });
-    await repository.replaceAll({ subscriptions: [spotify], payments: [] });
-    await repository.replaceAll({ subscriptions: [netflix], payments: [] });
+    await repository.replaceAll({
+      subscriptions: [spotify],
+      payments: [],
+      removedSubscriptionIds: [],
+    });
+    await repository.replaceAll({
+      subscriptions: [netflix],
+      payments: [],
+      removedSubscriptionIds: [],
+    });
     expect((await repository.exportSnapshot()).exclusions.recoveryCopies).toEqual([
       { kind: 'damaged-data' },
       { kind: 'pre-upgrade', fromVersion: 1 },
@@ -109,7 +118,11 @@ describe('subscription repository — replace all (import)', () => {
   it('validates, snapshots the replaced data and writes the new data', async () => {
     const before = envelope([netflix], [paid]);
     const { repository, memory } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: before });
-    await repository.replaceAll({ subscriptions: [spotify], payments: [failed] });
+    await repository.replaceAll({
+      subscriptions: [spotify],
+      payments: [failed],
+      removedSubscriptionIds: [],
+    });
 
     expect(await snapshots(memory)).toEqual([
       {
@@ -129,7 +142,11 @@ describe('subscription repository — replace all (import)', () => {
 
   it('takes no snapshot when nothing was stored', async () => {
     const { repository, memory } = setup();
-    await repository.replaceAll({ subscriptions: [spotify], payments: [] });
+    await repository.replaceAll({
+      subscriptions: [spotify],
+      payments: [],
+      removedSubscriptionIds: [],
+    });
     expect(await snapshots(memory)).toEqual([]);
   });
 
@@ -162,9 +179,9 @@ describe('subscription repository — replace all (import)', () => {
       },
     ];
     for (const dataset of cases) {
-      await expect(repository.replaceAll(dataset as never)).rejects.toBeInstanceOf(
-        ImportValidationError,
-      );
+      await expect(
+        repository.replaceAll({ ...dataset, removedSubscriptionIds: [] } as never),
+      ).rejects.toBeInstanceOf(ImportValidationError);
     }
     expect(memory.snapshot()).toEqual({ [SUBSCRIPTIONS_STORAGE_KEY]: before });
   });
@@ -176,7 +193,11 @@ describe('subscription repository — replace all (import)', () => {
       { ...paid, id: 'a', dueDate: '2026-01-08', paidOn: '2026-01-08' },
       { ...paid, id: 'b', dueDate: '2026-05-07', paidOn: '2026-05-07' },
     ];
-    await repository.replaceAll({ subscriptions: [netflix], payments: history });
+    await repository.replaceAll({
+      subscriptions: [netflix],
+      payments: history,
+      removedSubscriptionIds: [],
+    });
     expect((await repository.load()).payments).toEqual(history);
   });
 
@@ -190,12 +211,16 @@ describe('subscription repository — replace all (import)', () => {
           ? Promise.reject(new Error('disk full'))
           : storage.setItem(key, value),
     }));
-    await repository.replaceAll({ subscriptions: [spotify], payments: [] }); // one earlier copy
+    await repository.replaceAll({
+      subscriptions: [spotify],
+      payments: [],
+      removedSubscriptionIds: [],
+    }); // one earlier copy
     const earlier = memory.snapshot();
 
     failSnapshots = true;
     await expect(
-      repository.replaceAll({ subscriptions: [netflix], payments: [] }),
+      repository.replaceAll({ subscriptions: [netflix], payments: [], removedSubscriptionIds: [] }),
     ).rejects.toBeInstanceOf(ImportSnapshotError);
     expect(memory.snapshot()).toEqual(earlier);
   });
@@ -217,14 +242,15 @@ describe('subscription repository — replace all (import)', () => {
       await repository.replaceAll({
         subscriptions: [buildSubscription({ id: name })],
         payments: [],
+        removedSubscriptionIds: [],
       });
     }
     const before = memory.snapshot();
 
     failData = true;
-    await expect(repository.replaceAll({ subscriptions: [spotify], payments: [] })).rejects.toThrow(
-      'disk full',
-    );
+    await expect(
+      repository.replaceAll({ subscriptions: [spotify], payments: [], removedSubscriptionIds: [] }),
+    ).rejects.toThrow('disk full');
     // The failed import's snapshot was removed again; nothing else changed (the oldest copy too).
     expect(memory.snapshot()).toEqual(before);
   });
@@ -245,7 +271,11 @@ describe('subscription repository — replace all (import)', () => {
 
     it('replaces the oldest copy in one write and imports, keeping the three newest', async () => {
       const { repository, memory } = setup(full);
-      await repository.replaceAll({ subscriptions: [spotify], payments: [] });
+      await repository.replaceAll({
+        subscriptions: [spotify],
+        payments: [],
+        removedSubscriptionIds: [],
+      });
       const kept = await snapshots(memory);
       expect(kept.map((s) => s.id)).toEqual(['id-1', 'old-4', 'old-3']);
       expect(kept[0]?.data).toBe(full[SUBSCRIPTIONS_STORAGE_KEY]);
@@ -266,7 +296,11 @@ describe('subscription repository — replace all (import)', () => {
           return storage.removeItem(key);
         },
       }));
-      await repository.replaceAll({ subscriptions: [spotify], payments: [] });
+      await repository.replaceAll({
+        subscriptions: [spotify],
+        payments: [],
+        removedSubscriptionIds: [],
+      });
     });
 
     it('stops with a clear error, changing nothing, when the copy can’t be written', async () => {
@@ -278,7 +312,7 @@ describe('subscription repository — replace all (import)', () => {
             : storage.setItem(key, value),
       }));
       const error = await repository
-        .replaceAll({ subscriptions: [spotify], payments: [] })
+        .replaceAll({ subscriptions: [spotify], payments: [], removedSubscriptionIds: [] })
         .catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ImportSnapshotError);
       expect((error as Error).message).toMatch(/nothing was imported/);
@@ -294,7 +328,11 @@ describe('subscription repository — replace all (import)', () => {
             : storage.getItem(key),
       }));
       await expect(
-        repository.replaceAll({ subscriptions: [spotify], payments: [] }),
+        repository.replaceAll({
+          subscriptions: [spotify],
+          payments: [],
+          removedSubscriptionIds: [],
+        }),
       ).rejects.toBeInstanceOf(ImportSnapshotError);
       expect(memory.snapshot()).toEqual(full);
     });
@@ -308,7 +346,11 @@ describe('subscription repository — replace all (import)', () => {
             : storage.setItem(key, value),
       }));
       await expect(
-        repository.replaceAll({ subscriptions: [spotify], payments: [] }),
+        repository.replaceAll({
+          subscriptions: [spotify],
+          payments: [],
+          removedSubscriptionIds: [],
+        }),
       ).rejects.toThrow('disk full');
       expect(memory.snapshot()).toEqual(full);
     });
@@ -322,7 +364,11 @@ describe('subscription repository — replace all (import)', () => {
       expect((await repository.exportSnapshot()).exclusions.recoveryCopies).toEqual([
         { kind: 'pre-import', takenAt: [null] },
       ]);
-      await repository.replaceAll({ subscriptions: [spotify], payments: [] });
+      await repository.replaceAll({
+        subscriptions: [spotify],
+        payments: [],
+        removedSubscriptionIds: [],
+      });
       expect((await repository.exportSnapshot()).exclusions.recoveryCopies).toEqual([
         { kind: 'pre-import', takenAt: [NOW.toISOString(), null] },
       ]);
@@ -343,10 +389,15 @@ describe('subscription repository — replace all (import)', () => {
         await repository.replaceAll({
           subscriptions: [buildSubscription({ id: name })],
           payments: [],
+          removedSubscriptionIds: [],
         });
       }
       await expect(
-        repository.replaceAll({ subscriptions: [buildSubscription({ id: 'fail' })], payments: [] }),
+        repository.replaceAll({
+          subscriptions: [buildSubscription({ id: 'fail' })],
+          payments: [],
+          removedSubscriptionIds: [],
+        }),
       ).rejects.toThrow();
       expect(memory.snapshot()[LEGACY_IMPORT_BACKUP_KEY]).toBe(legacy[LEGACY_IMPORT_BACKUP_KEY]);
       expect(await snapshots(memory)).toHaveLength(IMPORT_SNAPSHOT_HISTORY);
@@ -356,7 +407,11 @@ describe('subscription repository — replace all (import)', () => {
   it('replaces data from a newer app version only after keeping a raw copy', async () => {
     const newer = JSON.stringify({ version: 99, subscriptions: [], payments: [] });
     const { repository, memory } = setup({ [SUBSCRIPTIONS_STORAGE_KEY]: newer });
-    await repository.replaceAll({ subscriptions: [netflix], payments: [] });
+    await repository.replaceAll({
+      subscriptions: [netflix],
+      payments: [],
+      removedSubscriptionIds: [],
+    });
     expect((await snapshots(memory)).map((s) => s.data)).toEqual([newer]);
   });
 });
@@ -409,6 +464,7 @@ describe('subscription repository — clear all', () => {
       SUBSCRIPTIONS_BACKUP_KEY,
       migrationBackupKey(1),
       migrationBackupKey(2),
+      migrationBackupKey(3),
       'subtrack/subscriptions/backup-before-import-1',
       'subtrack/subscriptions/backup-before-import-2',
       'subtrack/subscriptions/backup-before-import-3',

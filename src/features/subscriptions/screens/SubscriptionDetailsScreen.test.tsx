@@ -203,7 +203,9 @@ describe('SubscriptionDetailsScreen', () => {
     expect(screen.getByText('Failed attempt 7 Feb 2026')).toBeOnTheScreen();
     expect(screen.queryByRole('button', { name: 'Cancel subscription' })).not.toBeOnTheScreen();
     expect(screen.queryByRole('button', { name: 'Record payment' })).not.toBeOnTheScreen();
-    expect(screen.getByRole('button', { name: 'Delete subscription' })).toBeOnTheScreen();
+    expect(
+      screen.getByRole('button', { name: 'Permanently delete subscription' }),
+    ).toBeOnTheScreen();
     expect(mockRouter.back).not.toHaveBeenCalled();
   });
 
@@ -254,17 +256,24 @@ describe('SubscriptionDetailsScreen', () => {
 
     expect(screen.queryByRole('button', { name: 'Cancel subscription' })).not.toBeOnTheScreen();
     expect(screen.getByRole('button', { name: 'Edit subscription' })).toBeOnTheScreen();
-    expect(screen.getByRole('button', { name: 'Delete subscription' })).toBeOnTheScreen();
+    expect(
+      screen.getByRole('button', { name: 'Remove subscription from the list' }),
+    ).toBeOnTheScreen();
+    expect(
+      screen.getByRole('button', { name: 'Permanently delete subscription' }),
+    ).toBeOnTheScreen();
   });
 
   it('asks for confirmation and does nothing when cancelled', async () => {
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
     await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
 
-    await fireEvent.press(screen.getByRole('button', { name: 'Delete subscription' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Permanently delete subscription' }));
     expect(alert).toHaveBeenCalledWith(
-      'Delete Netflix?',
-      expect.stringContaining('permanently deletes it and its payment history'),
+      'Permanently delete Netflix?',
+      'This permanently deletes the subscription and all of its historical payment records ' +
+        '(0 payment records), which will no longer count in Insights. To keep the history, ' +
+        'cancel it instead. This can’t be undone.',
       expect.any(Array),
     );
 
@@ -279,8 +288,8 @@ describe('SubscriptionDetailsScreen', () => {
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
     await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
 
-    await fireEvent.press(screen.getByRole('button', { name: 'Delete subscription' }));
-    await pressAlertButton(alert, 'Delete');
+    await fireEvent.press(screen.getByRole('button', { name: 'Permanently delete subscription' }));
+    await pressAlertButton(alert, 'Delete permanently');
 
     expect(removeSubscription).toHaveBeenCalledWith('n');
     expect(mockRouter.back).toHaveBeenCalledTimes(1);
@@ -293,13 +302,108 @@ describe('SubscriptionDetailsScreen', () => {
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
     await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
 
-    await fireEvent.press(screen.getByRole('button', { name: 'Delete subscription' }));
-    await pressAlertButton(alert, 'Delete');
+    await fireEvent.press(screen.getByRole('button', { name: 'Permanently delete subscription' }));
+    await pressAlertButton(alert, 'Delete permanently');
 
     expect(alert).toHaveBeenLastCalledWith('Couldn’t delete', 'Disk full');
     expect(mockRouter.back).not.toHaveBeenCalled();
     expect(screen.getByText('Netflix', { exact: true })).toBeOnTheScreen();
-    expect(screen.getByRole('button', { name: 'Delete subscription' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Permanently delete subscription' })).toBeEnabled();
+  });
+
+  describe('removing or permanently deleting', () => {
+    it('offers Cancel and Permanently delete for an active subscription, never Remove', async () => {
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+      expect(screen.getByRole('button', { name: 'Cancel subscription' })).toBeOnTheScreen();
+      expect(
+        screen.getByRole('button', { name: 'Permanently delete subscription' }),
+      ).toBeOnTheScreen();
+      expect(
+        screen.queryByRole('button', { name: 'Remove subscription from the list' }),
+      ).not.toBeOnTheScreen();
+    });
+
+    it('removes a cancelled subscription from the list, keeping its payment history', async () => {
+      const saved = await saveSubscriptionWithHistory();
+      await subscriptionStore.getState().updateSubscription(saved.id, { status: 'cancelled' });
+      const history = subscriptionStore.getState().payments;
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+      await renderWithProviders(<SubscriptionDetailsScreen id={saved.id} />);
+
+      await fireEvent.press(
+        screen.getByRole('button', { name: 'Remove subscription from the list' }),
+      );
+      expect(alert).toHaveBeenCalledWith(
+        'Remove Netflix from the list?',
+        'It will no longer appear in your subscriptions. Its 2 payment records stay in your ' +
+          'payment history and keep counting in Insights. This can’t be undone.',
+        expect.any(Array),
+      );
+      await pressAlertButton(alert, 'Remove from list');
+
+      expect(subscriptionStore.getState().subscriptions).toEqual([]);
+      expect(subscriptionStore.getState().payments).toEqual(history);
+      expect(mockRouter.back).toHaveBeenCalledTimes(1);
+      // No "not found" flash while navigating back.
+      expect(screen.queryByText('Subscription not found')).not.toBeOnTheScreen();
+    });
+
+    it('does nothing when removal is not confirmed', async () => {
+      const removeFromList = jest.fn();
+      subscriptionStore.setState({
+        subscriptions: [{ ...netflix, status: 'cancelled' }],
+        removeFromList,
+      });
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+      await fireEvent.press(
+        screen.getByRole('button', { name: 'Remove subscription from the list' }),
+      );
+      await pressAlertButton(alert, 'Cancel');
+      expect(removeFromList).not.toHaveBeenCalled();
+      expect(mockRouter.back).not.toHaveBeenCalled();
+    });
+
+    it('reports a failed removal and stays on the screen', async () => {
+      subscriptionStore.setState({
+        subscriptions: [{ ...netflix, status: 'cancelled' }],
+        removeFromList: jest.fn().mockRejectedValue(new Error('Disk full')),
+      });
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+      await renderWithProviders(<SubscriptionDetailsScreen id="n" />);
+      await fireEvent.press(
+        screen.getByRole('button', { name: 'Remove subscription from the list' }),
+      );
+      await pressAlertButton(alert, 'Remove from list');
+
+      expect(alert).toHaveBeenLastCalledWith('Couldn’t remove', 'Disk full');
+      expect(mockRouter.back).not.toHaveBeenCalled();
+      expect(
+        screen.getByRole('button', { name: 'Remove subscription from the list' }),
+      ).toBeEnabled();
+    });
+
+    it('permanently deletes a cancelled subscription with all of its payment records', async () => {
+      const saved = await saveSubscriptionWithHistory();
+      await subscriptionStore.getState().updateSubscription(saved.id, { status: 'cancelled' });
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+      await renderWithProviders(<SubscriptionDetailsScreen id={saved.id} />);
+
+      await fireEvent.press(
+        screen.getByRole('button', { name: 'Permanently delete subscription' }),
+      );
+      expect(alert).toHaveBeenCalledWith(
+        'Permanently delete Netflix?',
+        'This permanently deletes the subscription and all of its historical payment records ' +
+          '(2 payment records), which will no longer count in Insights. To keep the history, ' +
+          'remove it from the list instead. This can’t be undone.',
+        expect.any(Array),
+      );
+      await pressAlertButton(alert, 'Delete permanently');
+
+      expect(subscriptionStore.getState()).toMatchObject({ subscriptions: [], payments: [] });
+      expect(mockRouter.back).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('reminders', () => {

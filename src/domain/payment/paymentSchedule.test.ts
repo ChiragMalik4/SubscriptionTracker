@@ -71,6 +71,20 @@ describe('nextDueDate', () => {
   it('is null for cancelled subscriptions', () => {
     expect(nextDueDate(buildSubscription({ status: 'cancelled' }), [])).toBeNull();
   });
+
+  it('resumes after the latest payment when a cancelled subscription is reactivated', () => {
+    // Paid through February, cancelled, then set back to Active in June: nothing is forgiven
+    // automatically, so March is next (and overdue) until a later occurrence is paid.
+    const history = [paid('2026-01-07'), paid('2026-02-07')];
+    const cancelled = { ...netflix, status: 'cancelled' as const };
+    expect(nextDueDate(cancelled, history)).toBeNull();
+    const reactivated = { ...cancelled, status: 'active' as const };
+    expect(nextDueDate(reactivated, history)).toBe('2026-03-07');
+    expect(
+      expectedPayments([reactivated], history, '2026-06-10').map((e) => [e.dueDate, e.overdue]),
+    ).toEqual([['2026-03-07', true]]);
+    expect(nextDueDate(reactivated, [...history, paid('2026-06-07')])).toBe('2026-07-07');
+  });
 });
 
 describe('expectedPayments', () => {

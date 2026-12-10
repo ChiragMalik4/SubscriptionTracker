@@ -14,7 +14,12 @@ const NOW = new Date('2026-04-01T10:00:00.000Z');
 const netflix = buildSubscription({ id: 'n', name: 'Netflix' });
 const spotify = buildSubscription({ id: 's', name: 'Spotify' });
 const paid = buildPaidPayment({ id: 'p', subscriptionId: 'n' });
-const stored = JSON.stringify({ version: 3, subscriptions: [netflix], payments: [paid] });
+const stored = JSON.stringify({
+  version: 4,
+  subscriptions: [netflix],
+  payments: [paid],
+  removedSubscriptionIds: [],
+});
 
 async function setup(storage: KeyValueStorage) {
   const store = createSubscriptionStore(createSubscriptionRepository(storage, { now: () => NOW }));
@@ -26,7 +31,9 @@ describe('subscription store — import and clear', () => {
   it('replaces everything and survives a restart', async () => {
     const storage = createMemoryKeyValueStorage({ [SUBSCRIPTIONS_STORAGE_KEY]: stored });
     const store = await setup(storage);
-    await store.getState().replaceAll({ subscriptions: [spotify], payments: [] });
+    await store
+      .getState()
+      .replaceAll({ subscriptions: [spotify], payments: [], removedSubscriptionIds: [] });
     expect(store.getState()).toMatchObject({ subscriptions: [spotify], payments: [] });
 
     const restarted = await setup(storage);
@@ -37,7 +44,9 @@ describe('subscription store — import and clear', () => {
     const storage = createMemoryKeyValueStorage({ [SUBSCRIPTIONS_STORAGE_KEY]: stored });
     const store = await setup(storage);
     await expect(
-      store.getState().replaceAll({ subscriptions: [], payments: [paid] }),
+      store
+        .getState()
+        .replaceAll({ subscriptions: [], payments: [paid], removedSubscriptionIds: [] }),
     ).rejects.toThrow(/can’t be imported/);
     expect(store.getState()).toMatchObject({
       status: 'ready',

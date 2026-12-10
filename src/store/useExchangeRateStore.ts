@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AppState } from 'react-native';
 import { useStore } from 'zustand';
 
@@ -12,6 +12,7 @@ import {
   createExchangeRateStore,
   type ExchangeRateState,
   RATES_RETRY_AFTER_MS,
+  RATES_STALE_AFTER_MS,
   type RatesView,
   selectRatesView,
 } from './exchangeRateStore';
@@ -88,15 +89,51 @@ export type ConversionInfo = {
   foreign: CurrencyCode[];
 };
 
-/** How to show amounts in the display currency right now, and the state of the rates behind it. */
+/**
+ * How to show amounts in the display currency right now, and the state of the rates behind it.
+ * `view.stale` turns true once the rates pass 48 hours even when nothing else changes (screens stay
+ * mounted for days): a timer fires at that moment, and returning to the foreground re-checks it
+ * (timers don't run while the app is suspended). That update leaves `conversion` unchanged, so
+ * converted totals aren't recomputed.
+ */
 export function useConversion(): ConversionInfo {
   const display = useCurrency();
   const foreign = useForeignCurrencies();
   const cache = useExchangeRateStore((s) => s.cache);
   const failures = useExchangeRateStore((s) => s.failures);
   const refreshing = useExchangeRateStore((s) => s.refreshing);
-  return useMemo(() => {
-    const view = selectRatesView({ cache, failures, refreshing }, display, foreign, new Date());
-    return { conversion: { to: display, rates: view.rates }, view, foreign };
-  }, [cache, failures, refreshing, display, foreign]);
+  // The `fetchedAt` of rates the timer has seen go stale since the view was last computed.
+  const [staleSeen, setStaleSeen] = useState<string | null>(null);
+
+  const computed = useMemo(
+    () => selectRatesView({ cache, failures, refreshing }, display, foreign, new Date()),
+    [cache, failures, refreshing, display, foreign],
+  );
+  const { fetchedAt } = computed;
+  const stale = computed.stale || (fetchedAt !== null && staleSeen === fetchedAt);
+  const view = useMemo(
+    () => (stale === computed.stale ? computed : { ...computed, stale }),
+    [computed, stale],
+  );
+
+  useEffect(() => {
+    if (fetchedAt === null || stale) return;
+    const staleAt = Date.parse(fetchedAt) + RATES_STALE_AFTER_MS;
+    const recheck = () => {
+      if (Date.now() > staleAt) setStaleSeen(fetchedAt);
+    };
+    // A delay beyond what timers support fires at once; `recheck` then does nothing.
+    const timer = setTimeout(recheck, staleAt - Date.now() + 1);
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') recheck();
+    });
+    return () => {
+      clearTimeout(timer);
+      subscription.remove();
+    };
+  }, [fetchedAt, stale]);
+
+  const rates = view.rates;
+  const conversion = useMemo(() => ({ to: display, rates }), [display, rates]);
+  return useMemo(() => ({ conversion, view, foreign }), [conversion, view, foreign]);
 }

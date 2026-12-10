@@ -119,4 +119,57 @@ describe('useConversion', () => {
     });
     expect(result.current.view.missing).toEqual([]);
   });
+
+  describe('stale rates', () => {
+    const MINUTE = 60 * 1000;
+    const HOURS_48 = 48 * 60 * MINUTE;
+    const cacheFetched = (msAgo: number) => ({
+      INR: {
+        table: { base: 'INR' as const, observedOn: '2026-03-04', rates: { USD: 0.0125 } },
+        fetchedAt: new Date(Date.now() - msAgo).toISOString(),
+      },
+    });
+
+    beforeEach(() => {
+      subscriptionStore.setState({ subscriptions: [netflix, cloud] });
+    });
+
+    it('turns stale when the rates pass 48 hours, with nothing else changing', async () => {
+      exchangeRateStore.setState({ cache: cacheFetched(HOURS_48 - 10 * MINUTE) });
+      const { result } = await renderHook(() => useConversion());
+      const { conversion } = result.current;
+      expect(result.current.view.stale).toBe(false);
+
+      await act(async () => jest.advanceTimersByTime(10 * MINUTE - 1));
+      expect(result.current.view.stale).toBe(false);
+
+      await act(async () => jest.advanceTimersByTime(2));
+      expect(result.current.view.stale).toBe(true);
+      // Only the flag changed: converted amounts aren't recomputed.
+      expect(result.current.conversion).toBe(conversion);
+    });
+
+    it('re-checks on returning to the foreground (timers don’t run while suspended)', async () => {
+      exchangeRateStore.setState({ cache: cacheFetched(HOURS_48 - 10 * MINUTE) });
+      const { result } = await renderHook(() => useConversion());
+
+      await act(async () => foreground?.('active'));
+      expect(result.current.view.stale).toBe(false);
+
+      // The clock moves on while the app is suspended, without firing timers.
+      jest.setSystemTime(Date.now() + 11 * MINUTE);
+      await act(async () => foreground?.('active'));
+      expect(result.current.view.stale).toBe(true);
+    });
+
+    it('stops being stale as soon as new rates arrive', async () => {
+      exchangeRateStore.setState({ cache: cacheFetched(HOURS_48 - MINUTE) });
+      const { result } = await renderHook(() => useConversion());
+      await act(async () => jest.advanceTimersByTime(2 * MINUTE));
+      expect(result.current.view.stale).toBe(true);
+
+      await act(async () => exchangeRateStore.setState({ cache: cacheFetched(0) }));
+      expect(result.current.view.stale).toBe(false);
+    });
+  });
 });

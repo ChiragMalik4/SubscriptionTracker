@@ -17,13 +17,14 @@ import {
   PAYMENT_REJECTION_MESSAGES,
   type PaymentRejection,
 } from '@/domain/payment/paymentSchedule';
+import { canRemoveFromList } from '@/domain/subscription/subscription';
 import {
   type Subscription,
   type SubscriptionChanges,
   type SubscriptionInput,
 } from '@/domain/subscription/subscription.types';
 
-import { checkDataset, type Dataset, describeDatasetProblems } from './dataset';
+import { checkDataset, type Dataset, describeDatasetProblems, keptRemovedIds } from './dataset';
 import {
   discardSnapshot,
   IMPORT_SNAPSHOT_KEYS,
@@ -39,6 +40,7 @@ import {
   type PersistedData,
   persistedDataSchema,
   persistedVersionSchema,
+  removedSubscriptionIdSchema,
 } from './subscription.schema';
 import { createSubscriptionMigrations, SUBSCRIPTIONS_DATA_VERSION } from './subscriptionMigrations';
 
@@ -70,7 +72,10 @@ export const SUBSCRIPTION_STORAGE_KEYS: readonly string[] = [
  * of) that the backup file will not contain.
  */
 export type ExportExclusions = {
-  /** Valid payments whose subscription isn't loaded (deleted earlier, or its record is invalid). */
+  /**
+   * Valid payments whose subscription isn't loaded and wasn't removed from the list (deleted
+   * earlier, or its record is invalid).
+   */
   hiddenPayments: number;
   /** Records in the stored data that failed validation (a raw copy is in the recovery backup). */
   invalidRecords: number;
@@ -117,6 +122,14 @@ export class SubscriptionNotFoundError extends Error {
   constructor(readonly id: string) {
     super(`Subscription not found: ${id}`);
     this.name = 'SubscriptionNotFoundError';
+  }
+}
+
+/** Only a cancelled subscription can be removed from the list (an active one is cancelled first). */
+export class SubscriptionNotCancelledError extends Error {
+  constructor(readonly id: string) {
+    super('Only a cancelled subscription can be removed from the list.');
+    this.name = 'SubscriptionNotCancelledError';
   }
 }
 
@@ -168,6 +181,13 @@ export interface SubscriptionRepository {
    * (Cancelling is an update and keeps the history.)
    */
   remove(id: string): Promise<void>;
+  /**
+   * Removes a cancelled subscription from the list but keeps every payment recorded for it, with
+   * their snapshots, as history (shown in Insights without the subscription). Its id is kept in
+   * `removedSubscriptionIds` while any payment refers to it, and is never reused. Throws
+   * `SubscriptionNotCancelledError` for an active subscription. Nothing restores it.
+   */
+  removeFromList(id: string): Promise<void>;
   recordPayment(subscriptionId: string, draft: PaymentDraft): Promise<Payment>;
   removePayment(id: string): Promise<void>;
   /** The data a backup contains (as `load` shows it) and what stored data it leaves out. */
@@ -215,7 +235,10 @@ function validatePayment(record: unknown): Payment {
   }
 }
 
-type Collections = { subscriptions: Subscription[]; payments: Payment[] };
+/** Everything stored: what a write must keep. */
+type Collections = Dataset;
+
+const EMPTY: Collections = { subscriptions: [], payments: [], removedSubscriptionIds: [] };
 
 /**
  * Subscriptions and their payments, stored as one versioned JSON envelope under a single key, so
@@ -242,25 +265,36 @@ export function createSubscriptionRepository(
     }
   }
 
-  async function write({ subscriptions, payments }: Collections): Promise<void> {
+  async function write({
+    subscriptions,
+    payments,
+    removedSubscriptionIds,
+  }: Collections): Promise<void> {
     const envelope: PersistedData = {
       version: SUBSCRIPTIONS_DATA_VERSION,
       subscriptions,
       payments,
+      // A removed id that no payment refers to any more carries nothing: it is dropped.
+      removedSubscriptionIds: keptRemovedIds(removedSubscriptionIds, payments),
     };
     await storage.setItem(SUBSCRIPTIONS_STORAGE_KEY, JSON.stringify(envelope));
   }
 
   /**
    * `result` is what callers see; `stored` is what a following write must keep. They differ only
-   * by payments without a loaded subscription: hidden from callers but always kept in storage.
+   * by payments whose subscription is neither loaded nor removed from the list: hidden from
+   * callers but always kept in storage.
    */
   async function read(): Promise<{ result: LoadResult; stored: Collections }> {
-    const loaded = (result: LoadResult, stored: Collections = result) => ({ result, stored });
+    const loaded = (result: LoadResult, stored: Collections) => ({ result, stored });
     const raw = await storage.getItem(SUBSCRIPTIONS_STORAGE_KEY);
-    if (raw === null) return loaded({ subscriptions: [], payments: [], issues: [] });
+    if (raw === null) return loaded({ subscriptions: [], payments: [], issues: [] }, EMPTY);
 
-    let envelope: { subscriptions: unknown[]; payments: unknown[] };
+    let envelope: {
+      subscriptions: unknown[];
+      payments: unknown[];
+      removedSubscriptionIds: unknown[];
+    };
     let upgradedFrom: number | null = null;
     try {
       const data: unknown = JSON.parse(raw);
@@ -274,23 +308,38 @@ export function createSubscriptionRepository(
       // Newer data than this build understands: refuse rather than risk overwriting it.
       if (error instanceof UnsupportedDataVersionError) throw error;
       await backUp(raw);
-      return loaded({ subscriptions: [], payments: [], issues: [{ kind: 'corrupted' }] });
+      return loaded({ subscriptions: [], payments: [], issues: [{ kind: 'corrupted' }] }, EMPTY);
     }
 
     const subscriptions = uniqueById(envelope.subscriptions.map(parseSubscription));
     const validPayments = withoutDuplicatePaid(uniqueById(envelope.payments.map(parsePayment)));
+    const ids = new Set(subscriptions.map((s) => s.id));
+    // An entry that isn't an id, repeats one, or names a loaded subscription is invalid.
+    const removedIds = new Set<string>();
+    for (const entry of envelope.removedSubscriptionIds) {
+      const parsed = removedSubscriptionIdSchema.safeParse(entry);
+      if (parsed.success && !ids.has(parsed.data)) removedIds.add(parsed.data);
+    }
     const invalid =
       envelope.subscriptions.length +
-      envelope.payments.length -
+      envelope.payments.length +
+      envelope.removedSubscriptionIds.length -
       subscriptions.length -
-      validPayments.length;
-    // Only payments of loaded subscriptions are shown. Unmatched ones — left by deletions made
-    // before deleting removed payments, or belonging to a subscription record that failed
-    // validation — are hidden but never deleted here: a load can't tell those cases apart, so
-    // payments leave storage only through an explicit delete (`remove`, `removePayment`).
-    const ids = new Set(subscriptions.map((s) => s.id));
-    const payments = validPayments.filter((p) => ids.has(p.subscriptionId));
-    const stored = { subscriptions, payments: validPayments };
+      validPayments.length -
+      removedIds.size;
+    // Payments of loaded subscriptions, and of subscriptions removed from the list (kept as
+    // history), are shown. Other unmatched ones — left by deletions made before deleting removed
+    // payments, or belonging to a subscription record that failed validation — are hidden but
+    // never deleted here: a load can't tell those cases apart, so payments leave storage only
+    // through an explicit delete (`remove`, `removePayment`).
+    const payments = validPayments.filter(
+      (p) => ids.has(p.subscriptionId) || removedIds.has(p.subscriptionId),
+    );
+    const stored: Collections = {
+      subscriptions,
+      payments: validPayments,
+      removedSubscriptionIds: keptRemovedIds(removedIds, validPayments),
+    };
 
     if (upgradedFrom !== null) {
       // Keep the pre-upgrade data, then persist the upgrade once, so it isn't recomputed (with a
@@ -315,7 +364,8 @@ export function createSubscriptionRepository(
   }
 
   function uniqueId({ subscriptions, payments }: Collections): string {
-    // Hidden payments' subscription ids are reserved too, so a new subscription never inherits them.
+    // Every payment's subscription id is reserved too (hidden payments, and those of subscriptions
+    // removed from the list), so a new subscription never inherits another's history.
     const ids = new Set([
       ...[...subscriptions, ...payments].map((record) => record.id),
       ...payments.map((payment) => payment.subscriptionId),
@@ -431,8 +481,23 @@ export function createSubscriptionRepository(
         if (!data.subscriptions.some((s) => s.id === id)) throw new SubscriptionNotFoundError(id);
         // One envelope write: the subscription and its payments go together or not at all.
         await write({
+          ...data,
           subscriptions: data.subscriptions.filter((s) => s.id !== id),
           payments: data.payments.filter((p) => p.subscriptionId !== id),
+        });
+      }),
+
+    removeFromList: (id) =>
+      exclusive(async () => {
+        const data = await readForWrite();
+        const subscription = data.subscriptions.find((s) => s.id === id);
+        if (!subscription) throw new SubscriptionNotFoundError(id);
+        if (!canRemoveFromList(subscription)) throw new SubscriptionNotCancelledError(id);
+        // One envelope write: the record goes, its payments stay, reachable through the id.
+        await write({
+          subscriptions: data.subscriptions.filter((s) => s.id !== id),
+          payments: data.payments,
+          removedSubscriptionIds: [...data.removedSubscriptionIds, id],
         });
       }),
 
@@ -461,6 +526,7 @@ export function createSubscriptionRepository(
         return {
           subscriptions: result.subscriptions,
           payments: result.payments,
+          removedSubscriptionIds: stored.removedSubscriptionIds,
           exclusions: {
             hiddenPayments: stored.payments.length - result.payments.length,
             invalidRecords: invalid?.kind === 'invalid-records' ? invalid.count : 0,
@@ -472,7 +538,11 @@ export function createSubscriptionRepository(
 
     replaceAll: (dataset) =>
       exclusive(async () => {
-        const check = checkDataset(dataset.subscriptions, dataset.payments);
+        const check = checkDataset(
+          dataset.subscriptions,
+          dataset.payments,
+          dataset.removedSubscriptionIds,
+        );
         if (!check.ok) throw new ImportValidationError(describeDatasetProblems(check.problems));
         // Raw copy, read without parsing: also keeps data this version can't read.
         const previous = await storage.getItem(SUBSCRIPTIONS_STORAGE_KEY);

@@ -10,7 +10,12 @@ const netflix = buildSubscription({ id: 'n', name: 'Netflix', notes: 'Family pla
 const spotify = buildSubscription({ id: 's', name: 'Spotify', status: 'cancelled' });
 const paid = buildPaidPayment({ id: 'p1', subscriptionId: 'n', dueDate: '2026-01-07' });
 const failed = buildFailedPayment({ id: 'p2', subscriptionId: 'n', dueDate: '2026-02-07' });
-const contents = { settings, subscriptions: [netflix, spotify], payments: [paid, failed] };
+const contents = {
+  settings,
+  subscriptions: [netflix, spotify],
+  payments: [paid, failed],
+  removedSubscriptionIds: [],
+};
 const EXPORTED_AT = new Date('2026-03-31T12:00:00.000Z');
 
 const fileWith = (changes: Record<string, unknown>) =>
@@ -35,12 +40,12 @@ describe('backup file', () => {
       formatVersion: 1,
       exportedAt: '2026-03-31T12:00:00.000Z',
       settings: { version: 1, settings },
-      data: { version: 3 },
+      data: { version: 4, removedSubscriptionIds: [] },
     });
   });
 
   it('round-trips an empty backup', () => {
-    const empty = { settings, subscriptions: [], payments: [] };
+    const empty = { settings, subscriptions: [], payments: [], removedSubscriptionIds: [] };
     const result = parseBackup(serializeBackup(empty, EXPORTED_AT), { today: TODAY });
     expect(result.ok && result.backup.subscriptions).toEqual([]);
   });
@@ -77,6 +82,7 @@ describe('backup file', () => {
       settings,
       subscriptions: [{ ...netflix, currency: 'USD' as const }, spotify],
       payments: [paid, { ...failed, currency: 'EUR' as const }],
+      removedSubscriptionIds: [],
     };
     const result = parseBackup(serializeBackup(mixed, EXPORTED_AT), { today: TODAY });
     expect(result.ok && result.backup).toMatchObject({
@@ -96,7 +102,7 @@ describe('backup file', () => {
     ['not-a-backup', fileWith({ format: 'other-app' })],
     ['newer-version', fileWith({ formatVersion: 2 })],
     ['newer-version', fileWith({ settings: { version: 2, settings } })],
-    ['newer-version', fileWith({ data: { version: 4, subscriptions: [], payments: [] } })],
+    ['newer-version', fileWith({ data: { version: 5, subscriptions: [], payments: [] } })],
     [
       'invalid-settings',
       fileWith({ settings: { version: 1, settings: { ...settings, currency: 'XYZ' } } }),
@@ -129,5 +135,53 @@ describe('backup file', () => {
     // Failed attempts may repeat for an occurrence.
     const retry = { ...failed, id: 'p4' };
     expect(errorOf(data([netflix], [failed, retry, paid]))).toBeNull();
+  });
+
+  it('keeps the payments of subscriptions removed from the list', () => {
+    const history = buildPaidPayment({
+      id: 'h',
+      subscriptionId: 'removed',
+      subscriptionName: 'Old',
+    });
+    const withRemoved = {
+      ...contents,
+      payments: [paid, failed, history],
+      removedSubscriptionIds: ['removed'],
+    };
+    const text = serializeBackup(withRemoved, EXPORTED_AT);
+    expect(JSON.parse(text).data).toMatchObject({
+      version: 4,
+      removedSubscriptionIds: ['removed'],
+    });
+    expect(parseBackup(text, { today: TODAY })).toEqual({
+      ok: true,
+      backup: { ...withRemoved, exportedAt: EXPORTED_AT.toISOString() },
+    });
+  });
+
+  it('imports a v3 backup with no removed subscriptions', () => {
+    const data = { version: 3, subscriptions: [netflix, spotify], payments: [paid, failed] };
+    expect(parseBackup(fileWith({ data }), { today: TODAY })).toMatchObject({
+      ok: true,
+      backup: {
+        subscriptions: [netflix, spotify],
+        payments: [paid, failed],
+        removedSubscriptionIds: [],
+      },
+    });
+  });
+
+  it('rejects invalid removed-subscription references', () => {
+    const data = (removedSubscriptionIds: unknown) =>
+      fileWith({
+        data: { version: 4, subscriptions: [netflix], payments: [paid], removedSubscriptionIds },
+      });
+    for (const ids of [['n'], [''], [1], ['x', 'x']]) {
+      expect(errorOf(data(ids))).toMatchObject({
+        kind: 'invalid-data',
+        problems: { invalidRemovedIds: expect.any(Number) },
+      });
+    }
+    expect(errorOf(data('none'))).toEqual({ kind: 'invalid-data', problems: null });
   });
 });

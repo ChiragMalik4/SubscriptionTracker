@@ -7,6 +7,7 @@ import {
   SUBSCRIPTIONS_DATA_VERSION,
   upgradeV1ToV2,
   upgradeV2ToV3,
+  upgradeV3ToV4,
 } from './subscriptionMigrations';
 
 /** A v1 record: no `paymentsTrackedFrom`. */
@@ -16,8 +17,8 @@ function v1Record(overrides: Record<string, unknown> = {}) {
 }
 
 describe('subscription migrations', () => {
-  it('is at version 3', () => {
-    expect(SUBSCRIPTIONS_DATA_VERSION).toBe(3);
+  it('is at version 4', () => {
+    expect(SUBSCRIPTIONS_DATA_VERSION).toBe(4);
   });
 
   describe('v1 → v2', () => {
@@ -107,6 +108,42 @@ describe('subscription migrations', () => {
         version: 3,
         subscriptions: [{ ...v1, paymentsTrackedFrom: '2026-03-07', currency: 'INR' }],
         payments: [],
+      });
+    });
+  });
+
+  describe('v3 → v4', () => {
+    const subscription = buildSubscription({ id: 's' });
+    const paid = buildPaidPayment({ id: 'p', subscriptionId: 's' });
+
+    it('adds an empty removed-subscription list and keeps every record', () => {
+      expect(
+        upgradeV3ToV4({ version: 3, subscriptions: [subscription], payments: [paid, 7] }),
+      ).toEqual({
+        version: 4,
+        subscriptions: [subscription],
+        payments: [paid, 7],
+        removedSubscriptionIds: [],
+      });
+    });
+
+    it('rejects an envelope without both record lists', () => {
+      expect(() => upgradeV3ToV4({ version: 3, payments: [] })).toThrow();
+    });
+
+    it('upgrades v1 data all the way to v4 through the runner', () => {
+      const migrations = createSubscriptionMigrations({ today: '2026-03-05' });
+      const result = migrate(
+        { version: 1, subscriptions: [] },
+        1,
+        SUBSCRIPTIONS_DATA_VERSION,
+        migrations,
+      );
+      expect(result).toEqual({
+        version: 4,
+        subscriptions: [],
+        payments: [],
+        removedSubscriptionIds: [],
       });
     });
   });

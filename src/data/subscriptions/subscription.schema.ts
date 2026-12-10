@@ -43,9 +43,19 @@ export const persistedDataSchema = z.object({
   version: z.int().positive(),
   subscriptions: z.array(z.unknown()),
   payments: z.array(z.unknown()),
+  removedSubscriptionIds: z.array(z.unknown()),
 });
 
-export type PersistedData = { version: number; subscriptions: Subscription[]; payments: Payment[] };
+export type PersistedData = {
+  version: number;
+  subscriptions: Subscription[];
+  payments: Payment[];
+  /** Subscriptions removed from the list whose payments are kept as history. */
+  removedSubscriptionIds: string[];
+};
+
+/** One entry of `removedSubscriptionIds`: a subscription id (like `subscriptionSchema.id`). */
+export const removedSubscriptionIdSchema = z.string().min(1);
 
 /**
  * Validates and normalises one record (trims text, drops unknown keys and empty notes).

@@ -131,6 +131,30 @@ describe('persistence across app restarts', () => {
     expect(second.getState().payments.map((p) => p.subscriptionId)).toEqual([spotify.id]);
   });
 
+  it("keeps a removed subscription's payment history after relaunch, and Insights can read it", async () => {
+    const first = launchApp();
+    await first.getState().hydrate();
+    const paidJan = { status: 'paid', paidOn: '2026-01-07', amount: 64900 } as const;
+    const netflix = await first
+      .getState()
+      .addSubscription(buildSubscriptionInput({ anchorDate: '2026-01-07' }), paidJan);
+    await first.getState().updateSubscription(netflix.id, { status: 'cancelled' });
+    await first.getState().removeFromList(netflix.id);
+    const history = first.getState().payments;
+
+    const second = launchApp();
+    await second.getState().hydrate();
+    expect(second.getState().subscriptions).toEqual([]);
+    expect(second.getState().payments).toEqual(history);
+    expect(history).toEqual([
+      expect.objectContaining({
+        subscriptionId: netflix.id,
+        subscriptionName: 'Netflix',
+        amount: 64900,
+      }),
+    ]);
+  });
+
   it('upgrades saved v1 data on launch and keeps every subscription', async () => {
     const {
       paymentsTrackedFrom: _omitted,
@@ -152,7 +176,7 @@ describe('persistence across app restarts', () => {
     expect(
       JSON.parse((await asyncKeyValueStorage.getItem(SUBSCRIPTIONS_STORAGE_KEY))!),
     ).toMatchObject({
-      version: 3,
+      version: 4,
     });
   });
 });

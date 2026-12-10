@@ -154,6 +154,25 @@ describe('SubscriptionsScreen', () => {
     expect(screen.getByText('Netflix')).toBeOnTheScreen();
   });
 
+  it('drops a subscription removed from the list from every filter and count', async () => {
+    setStore({ status: 'ready' });
+    await subscriptionStore.getState().addSubscription(buildSubscriptionInput({ name: 'Spotify' }));
+    const saved = await subscriptionStore
+      .getState()
+      .addSubscription(buildSubscriptionInput({ status: 'cancelled' }));
+    await renderWithProviders(<SubscriptionsScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Cancelled, 1' }));
+    expect(screen.getByText('Netflix')).toBeOnTheScreen();
+
+    await act(async () => {
+      await subscriptionStore.getState().removeFromList(saved.id);
+    });
+
+    expect(screen.queryByText('Netflix')).not.toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Cancelled, 0' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'All, 1' })).toBeOnTheScreen();
+  });
+
   describe('search, filter and sort', () => {
     it('searches by name and restores the list when search is closed', async () => {
       await renderList();

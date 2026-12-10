@@ -48,9 +48,11 @@ export function SubscriptionDetailsScreen({ id }: { id: string | null }) {
   const { subscription, isLoading } = useSubscription(id);
   const updateSubscription = useSubscriptionStore((s) => s.updateSubscription);
   const removeSubscription = useSubscriptionStore((s) => s.removeSubscription);
+  const removeFromList = useSubscriptionStore((s) => s.removeFromList);
   const removePayment = useSubscriptionStore((s) => s.removePayment);
   const { payments, history } = usePayments(id);
-  const [deleting, setDeleting] = useState(false);
+  // The action taking this subscription away (the screen then goes back).
+  const [leaving, setLeaving] = useState<'delete' | 'remove' | null>(null);
   const [cancelling, setCancelling] = useState(false);
 
   if (isLoading) {
@@ -62,8 +64,8 @@ export function SubscriptionDetailsScreen({ id }: { id: string | null }) {
   }
 
   if (!subscription) {
-    // Right after a successful delete the record is gone while navigation goes back.
-    if (deleting) return <Screen edges={STACK_EDGES}>{null}</Screen>;
+    // Right after a successful delete or removal the record is gone while navigation goes back.
+    if (leaving) return <Screen edges={STACK_EDGES}>{null}</Screen>;
     return (
       <Screen edges={STACK_EDGES}>
         <EmptyState
@@ -113,16 +115,24 @@ export function SubscriptionDetailsScreen({ id }: { id: string | null }) {
     );
   };
 
-  const deleteSubscription = async () => {
-    setDeleting(true);
+  const leave = async (action: 'delete' | 'remove') => {
+    setLeaving(action);
     try {
-      await removeSubscription(subscription.id);
+      if (action === 'delete') await removeSubscription(subscription.id);
+      else await removeFromList(subscription.id);
       router.back();
     } catch (error) {
-      setDeleting(false);
-      Alert.alert('Couldn’t delete', error instanceof Error ? error.message : 'Please try again.');
+      setLeaving(null);
+      Alert.alert(
+        action === 'delete' ? 'Couldn’t delete' : 'Couldn’t remove',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
     }
   };
+  const deleteSubscription = () => leave('delete');
+  const removeSubscriptionFromList = () => leave('remove');
+
+  const records = `${history.length} ${history.length === 1 ? 'payment record' : 'payment records'}`;
 
   const confirmDeletePayment = (payment: Payment) => {
     Alert.alert(
@@ -150,12 +160,30 @@ export function SubscriptionDetailsScreen({ id }: { id: string | null }) {
 
   const confirmDelete = () => {
     Alert.alert(
-      `Delete ${name}?`,
-      'This permanently deletes it and its payment history, which will no longer count in Insights. To keep the history, cancel it instead. This can’t be undone.',
+      `Permanently delete ${name}?`,
+      `This permanently deletes the subscription and all of its historical payment records ` +
+        `(${records}), which will no longer count in Insights. ` +
+        (isActive
+          ? 'To keep the history, cancel it instead. '
+          : 'To keep the history, remove it from the list instead. ') +
+        'This can’t be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
         // Pass the async handler itself (RN ignores the returned promise; tests can await it).
-        { text: 'Delete', style: 'destructive', onPress: deleteSubscription },
+        { text: 'Delete permanently', style: 'destructive', onPress: deleteSubscription },
+      ],
+    );
+  };
+
+  // Cancelled only: the subscription leaves the list, its payments stay as history.
+  const confirmRemove = () => {
+    Alert.alert(
+      `Remove ${name} from the list?`,
+      `It will no longer appear in your subscriptions. Its ${records} stay in your payment ` +
+        'history and keep counting in Insights. This can’t be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Remove from list', style: 'destructive', onPress: removeSubscriptionFromList },
       ],
     );
   };
@@ -315,12 +343,24 @@ export function SubscriptionDetailsScreen({ id }: { id: string | null }) {
             onPress={confirmCancel}
           />
         ) : null}
+        {isActive ? null : (
+          <Button
+            label="Remove subscription from the list"
+            icon="remove-circle-outline"
+            variant="secondary"
+            fullWidth
+            loading={leaving === 'remove'}
+            disabled={leaving !== null}
+            onPress={confirmRemove}
+          />
+        )}
         <Button
-          label="Delete subscription"
+          label="Permanently delete subscription"
           icon="trash-outline"
           variant="danger"
           fullWidth
-          loading={deleting}
+          loading={leaving === 'delete'}
+          disabled={leaving !== null}
           onPress={confirmDelete}
         />
       </View>

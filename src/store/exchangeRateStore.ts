@@ -20,6 +20,12 @@ export const RATES_REFRESH_AFTER_MS = 12 * HOUR;
 export const RATES_STALE_AFTER_MS = 48 * HOUR;
 /** After a failed fetch, automatic retries wait this long. */
 export const RATES_RETRY_AFTER_MS = 5 * 60 * 1000;
+/**
+ * Automatic syncs run every `RATES_RETRY_AFTER_MS`, but a failure is recorded when its request
+ * ends (up to the client's 10 s timeout later). Without this slack the next sync would find the
+ * failure a few seconds short of 5 minutes old and wait a whole extra interval.
+ */
+const RETRY_TOLERANCE_MS = 15 * 1000;
 
 export type RateFailure = { at: string; kind: RateFetchErrorKind };
 
@@ -55,7 +61,21 @@ export type ExchangeRateStore = StoreApi<ExchangeRateState>;
 
 const age = (timestamp: string, now: Date) => now.getTime() - Date.parse(timestamp);
 
-/** True when the cached table lacks a quote or is due for its periodic refresh. */
+/**
+ * Whether a failure still holds automatic retries back. One dated in the future (the device clock
+ * was turned back) doesn't: it would otherwise block retries until the clock caught up.
+ */
+function backingOff(failure: RateFailure | undefined, now: Date): boolean {
+  if (!failure) return false;
+  const elapsed = age(failure.at, now);
+  return elapsed >= 0 && elapsed < RATES_RETRY_AFTER_MS - RETRY_TOLERANCE_MS;
+}
+
+/**
+ * True when the cached table lacks a quote or is due for its periodic refresh. A table fetched "in
+ * the future" (the device clock was set ahead, then corrected) is refreshed too: it would
+ * otherwise count as fresh until the clock caught up.
+ */
 export function needsRefresh(
   cached: CachedRates | undefined,
   quotes: readonly CurrencyCode[],
@@ -65,7 +85,8 @@ export function needsRefresh(
   if (quotes.some((quote) => rateBetween(cached.table.base, quote, cached.table) === null)) {
     return true;
   }
-  return age(cached.fetchedAt, now) >= RATES_REFRESH_AFTER_MS;
+  const elapsed = age(cached.fetchedAt, now);
+  return elapsed < 0 || elapsed >= RATES_REFRESH_AFTER_MS;
 }
 
 export function createExchangeRateStore(
@@ -149,8 +170,7 @@ export function createExchangeRateStore(
         const { cache, failures } = get();
         if (!force) {
           if (!needsRefresh(cache[base], wanted, at)) return 'fresh';
-          const failure = failures[base];
-          if (failure && age(failure.at, at) < RATES_RETRY_AFTER_MS) return 'waiting';
+          if (backingOff(failures[base], at)) return 'waiting';
         }
 
         const request = fetchAndStore(base, wanted).finally(() => inFlight.delete(base));

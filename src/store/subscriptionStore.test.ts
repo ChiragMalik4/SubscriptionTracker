@@ -23,7 +23,12 @@ function setup(initial: Record<string, string> = {}) {
 }
 
 const stored = (subscriptions: unknown[], payments: unknown[] = []) => ({
-  [SUBSCRIPTIONS_STORAGE_KEY]: JSON.stringify({ version: 3, subscriptions, payments }),
+  [SUBSCRIPTIONS_STORAGE_KEY]: JSON.stringify({
+    version: 4,
+    subscriptions,
+    payments,
+    removedSubscriptionIds: [],
+  }),
 });
 
 describe('subscription store — hydration', () => {
@@ -237,5 +242,32 @@ describe('subscription store — payments', () => {
     expect(store.getState().subscriptions.map((s) => s.id)).toEqual(['sub-1']);
     expect(store.getState().payments).toEqual([payment]);
     expect(store.getState().error).toBe('Disk full');
+  });
+
+  it('removes a cancelled subscription from the list but keeps its payments in state', async () => {
+    const history = [buildPaidPayment({ id: 'paid' }), buildFailedPayment({ id: 'failed' })];
+    const other = buildSubscription({ id: 'sub-2' });
+    const { store, repository } = setup(
+      stored([buildSubscription({ status: 'cancelled' }), other], history),
+    );
+    await store.getState().hydrate();
+
+    await store.getState().removeFromList('sub-1');
+
+    expect(store.getState().subscriptions).toEqual([other]);
+    expect(store.getState().payments).toEqual(history);
+    expect(await repository.load()).toMatchObject({ subscriptions: [other], payments: history });
+  });
+
+  it('keeps an active subscription in the list and reports why', async () => {
+    const { store } = setup(stored([buildSubscription()], [buildPaidPayment()]));
+    await store.getState().hydrate();
+    await expect(store.getState().removeFromList('sub-1')).rejects.toThrow(
+      'Only a cancelled subscription can be removed from the list.',
+    );
+    expect(store.getState().subscriptions.map((s) => s.id)).toEqual(['sub-1']);
+    expect(store.getState().error).toBe(
+      'Only a cancelled subscription can be removed from the list.',
+    );
   });
 });

@@ -127,6 +127,7 @@ export async function prepareExport(deps: DataManagementDeps): Promise<PreparedE
       settings: settingsState.settings,
       subscriptions: snapshot.subscriptions,
       payments: snapshot.payments,
+      removedSubscriptionIds: snapshot.removedSubscriptionIds,
     },
     deps.now(),
   );
@@ -197,6 +198,7 @@ export async function importBackup(deps: DataManagementDeps, backup: ParsedBacku
     await deps.subscriptions.getState().replaceAll({
       subscriptions: backup.subscriptions,
       payments: backup.payments,
+      removedSubscriptionIds: backup.removedSubscriptionIds,
     });
   } catch (error) {
     try {

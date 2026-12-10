@@ -224,12 +224,17 @@ Planned additions: `components/form/`.
   `subtrack/exchange-rates`, `{ version: 1, tables: { [base]: { observedOn, fetchedAt, rates } } }`) is not user data:
   a damaged one is ignored, it is never exported, and Clear All deletes it. `exchangeRateStore.ensureRates(base,
 quotes)` fetches only the pairs needed (display currency → other currencies in use), when a quote is missing or
-  the table is ≥ 12 h old; after a failure automatic retries wait 5 min; concurrent calls share one request per
-  base; `force` (Settings → Refresh rates) skips age and backoff; requests started before a `clear()` never write
-  back. `useExchangeRateSync()` (root layout) runs it once data and settings are loaded, on display-currency or
-  currency-in-use changes, on foreground and every 5 min — with a single currency in use **no request is ever
-  made**. `useConversion()` gives screens `{ conversion, view, foreign }`: the display currency's own cached table,
-  else the newest other one (cross rates); `view.stale` after 48 h, `view.failure` (offline vs service error).
+  the table is ≥ 12 h old; after a failure automatic retries wait 5 min (less a 15 s allowance, as the failure is
+  recorded when its request ends — up to the 10 s timeout later — so the next 5-minute sync retries instead of
+  skipping a whole interval); concurrent calls share one request per base; `force` (Settings → Refresh rates)
+  skips age and backoff; requests started before a `clear()` never write back. Clock changes: a table whose
+  `fetchedAt` is in the future (clock set ahead, then corrected) is refreshed, and a failure dated in the future
+  doesn't hold retries back. `useExchangeRateSync()` (root layout) runs it once data and settings are loaded, on
+  display-currency or currency-in-use changes, on foreground and every 5 min — with a single currency in use **no
+  request is ever made**. `useConversion()` gives screens `{ conversion, view, foreign }`: the display currency's own
+  cached table, else the newest other one (cross rates); `view.stale` after 48 h, `view.failure` (offline vs service
+  error). `view.stale` turns true at the 48 h mark even when nothing else changes (a timer aimed at that moment, plus
+  a re-check on foreground); that update keeps `conversion` unchanged, so converted totals aren't recomputed.
 - **Dates**: calendar dates are ISO `YYYY-MM-DD` strings (`IsoDate`, `@/domain/date/isoDate`), with arithmetic on
   UTC calendar days so time zones/DST never shift them. `createdAt`/`updatedAt` are ISO timestamps (audit only).
   Domain functions take "today" as a parameter; only callers read the clock (`toIsoDate(new Date())`).
@@ -238,19 +243,30 @@ quotes)` fetches only the pairs needed (display currency → other currencies in
   (Jan 31 → Feb 28 → Mar 31) and a Feb 29 yearly anchor bills Feb 28 in common years. A charge due today is "next".
 - **Payments** (`domain/payment`): recorded manually — no automatic detection or integrations. A `Payment` references
   `subscriptionId` and a `dueDate` (a billing occurrence on the schedule) and snapshots `amount`, `subscriptionName`
-  and `category`, so editing or cancelling a subscription never rewrites history. **Deleting** a subscription
-  permanently deletes all its payments (paid and failed) in the same envelope write (`remove`), so Insights stop
-  counting them; to keep history, cancel instead. **Cancelling** (details screen, active subscriptions only, after
-  confirmation) is `updateSubscription(id, { status: 'cancelled' })`: payments are untouched and keep counting as
-  history; a cancelled subscription has no next due date and cannot record new payments. A payment's `currency` is
-  its subscription's at recording time. Payments without a loaded
-  subscription (left by deletions before this rule, or belonging to a subscription record that failed validation) are
-  hidden on load but **never deleted automatically** — a load can't tell the two apart; payments leave storage only
-  via `remove` / `removePayment`. New ids never reuse a hidden payment's `subscriptionId`. Outcome is a union:
+  and `category`, so editing or cancelling a subscription never rewrites history. **Subscription lifecycle**
+  (Phase 8D; details screen, each after an `Alert` confirmation; no archive state, no restore, no archived list):
+  - **Cancel subscription** (active only) is `updateSubscription(id, { status: 'cancelled' })`: payments are
+    untouched and keep counting as history; a cancelled subscription has no next due date and cannot record new
+    payments. Editing its status back to Active reactivates it (next due resumes after the latest paid occurrence).
+  - **Remove subscription from the list** (cancelled only — `canRemoveFromList`; `removeFromList`, else
+    `SubscriptionNotCancelledError`): deletes the subscription record but keeps every payment (paid and failed) with
+    its snapshots, in one envelope write; its id goes into `removedSubscriptionIds`. Those payments stay in the
+    store's `payments`, count in every history total, category and month, and are listed in Insights under their
+    saved name without a link. Afterwards they can be deleted only by Clear All (no screen reaches them).
+  - **Permanently delete subscription** (both statuses; `remove`): deletes the subscription and all its payments in
+    the same envelope write, so Insights stop counting them. The confirmation names how many payment records go and
+    points to Cancel (active) or Remove (cancelled) to keep the history.
+
+  A payment's `currency` is its subscription's at recording time. Other payments without a loaded subscription
+  (left by deletions before the delete-with-payments rule, or belonging to a subscription record that failed
+  validation) are hidden on load but **never deleted automatically** — a load can't tell the two apart; payments
+  leave storage only via `remove` / `removePayment`. New ids never reuse any payment's `subscriptionId` (hidden or
+  removed). Outcome is a union:
   `paid` carries `paidOn` (money moved); `failed` carries `attemptedOn` only and never counts as spending. Rules
   (`checkPayment`, enforced by the repository inside its write queue, so concurrent writes can't race): `dueDate`
   must be on the schedule, the date can't be after today, and an occurrence has at most one `paid` payment (failed
   attempts may repeat). Mistakes are corrected by deleting and re-recording.
+
 - **Next due date** (`nextDueDate`, derived, never stored): the first occurrence after the latest **paid** occurrence,
   never before `paymentsTrackedFrom`; missed occurrences are forgiven once a later one is paid. Overdue = before today.
   `expectedPayments` lists exactly that one occurrence per active subscription — never a backlog. Recording payments
@@ -263,8 +279,11 @@ quotes)` fetches only the pairs needed (display currency → other currencies in
   (`recurringSpend`); `normalizeCost` rounds a single subscription to whole paise.
 - **Spending**: normalised spend and schedule-based maths (`recurringSpend`, `chargesInRange`, ...) count only `active`
   subscriptions. Statuses: `active | cancelled`. Categories: fixed list in `domain/subscription/subscription.ts`.
-- **Persisted data**: one JSON envelope `{ version: 3, subscriptions, payments }` under `subtrack/subscriptions`, so a
-  subscription and its initial payment are written atomically. Every record is validated with Zod on load and before
+- **Persisted data**: one JSON envelope `{ version: 4, subscriptions, payments, removedSubscriptionIds }` under
+  `subtrack/subscriptions`, so a subscription and its initial payment are written atomically. A load shows the
+  payments of loaded subscriptions **and** of ids in `removedSubscriptionIds`; each list entry is validated on its own
+  (an entry that isn't a non-empty id, repeats one or names a loaded subscription is an invalid record), and every
+  write drops ids no payment refers to any more. Every record is validated with Zod on load and before
   every write. Format changes bump
   `SUBSCRIPTIONS_DATA_VERSION` and add a step in `createSubscriptionMigrations({ today })` (keyed by the version it
   upgrades from). When a load upgrades data, the repository copies the raw old data to
@@ -274,7 +293,9 @@ quotes)` fetches only the pairs needed (display currency → other currencies in
   nothing is overdue right after upgrading. **v2 → v3** (`upgradeV2ToV3`): every subscription and payment without a
   `currency` gets `INR` (the only currency amounts could be entered in before); amounts are unchanged; records that
   already name a currency, or aren't objects, are left for record validation (invalid ones are backed up as usual).
-  The raw v2 data is kept at `subtrack/subscriptions/backup-v2`. A tampered envelope with two `paid` payments for one occurrence keeps the
+  The raw v2 data is kept at `subtrack/subscriptions/backup-v2`. **v3 → v4** (`upgradeV3ToV4`): adds an empty
+  `removedSubscriptionIds`; records are unchanged (payments without a subscription stay hidden); the raw v3 data is
+  kept at `subtrack/subscriptions/backup-v3`. A tampered envelope with two `paid` payments for one occurrence keeps the
   first and reports the rest as invalid records.
 - **Corrupt data is never silently destroyed**: an unreadable blob or invalid records are copied to
   `subtrack/subscriptions/backup` and reported as `loadIssues`; valid records are kept. Data from a newer app
@@ -332,7 +353,8 @@ quotes)` fetches only the pairs needed (display currency → other currencies in
   charged", or the original amount with "Not converted" without a rate (never the display symbol). **Failed
   attempts** are a separate section ("Failed attempt … · Category", "₹1,675.00 · Not counted in spending", Failed
   badge) and never count. Rows open `/subscription/[id]` only while that subscription is loaded (cancelled ones
-  included); otherwise they stay visible without navigation. Cancelled subscriptions' payments always stay listed.
+  included); otherwise they stay visible without navigation. Cancelled subscriptions' payments always stay listed, and so do those
+  of subscriptions removed from the list.
   An empty month says "No payments recorded in February 2026." (or "No successful payments …" when only failed
   attempts exist). Row amounts are rounded one by one while totals round once per currency, so rows can differ from
   the total by a paisa. 3 and 12 months (`RangeInsights`, `buildInsights`) are unchanged.
@@ -399,11 +421,12 @@ blocked` (provisional iOS counts as granted), re-read on start and on foreground
   can't be read at all, status is `error` (defaults in memory, nothing written, reminders untouched).
 - **Backup file** (`data/backup/backupFile.ts`): `subtrack-backup-YYYY-MM-DD.json` =
   `{ format: 'subtrack-backup', formatVersion: 1, exportedAt, settings: { version, settings },
-data: { version: 3, subscriptions, payments } }` (each record with its own currency; exchange rates are never
-  included). `parseBackup` refuses files over 5 MB, non-JSON, non-backups and
-  anything from a newer version (file, settings or data); older data versions go through the normal migrations (a v2 backup imports as INR).
+data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each record with its own currency;
+  exchange rates are never included). `parseBackup` refuses files over 5 MB, non-JSON, non-backups and
+  anything from a newer version (file, settings or data); older data versions go through the normal migrations (a v2 backup imports as INR; a v3 backup with no removed subscriptions).
   Validation is **all or nothing** (`checkDataset`): every record strictly valid, unique ids, every payment's
-  subscription present, at most one successful payment per occurrence. One problem rejects the file. Recording-time
+  subscription present or in `removedSubscriptionIds` (each entry a unique id that names no subscription; ids without
+  payments are dropped), at most one successful payment per occurrence. One problem rejects the file. Recording-time
   rules (`checkPayment`: on schedule, not in the future) are **not** applied — valid history breaks them after a
   schedule edit or a clock change, and the app's own backups must always import.
 - **Export** (`prepareExport`): the data as the app shows it plus settings. Before sharing, the user is warned (and can
@@ -433,7 +456,8 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
   couldn't be deleted, since their reminders still apply). Every step is attempted; success is reported only if all
   succeeded, otherwise the failed steps are named, and stores reload so the app shows what is left.
 - **Store**: holds `subscriptions` and `payments` (`addSubscription(input, initialPayment?)`, `recordPayment`,
-  `removePayment`; `removeSubscription` also drops the subscription's payments). Mutations are pessimistic (persist,
+  `removePayment`; `removeSubscription` also drops the subscription's payments; `removeFromList` drops only the
+  subscription and keeps its payments). Mutations are pessimistic (persist,
   then update state) and reject with the error also kept in `error`. Tests create isolated stores with
   `createSubscriptionStore(repository)` / `createSettingsStore(repository, defaults)` /
   `createExchangeRateStore(cacheRepository, client, { now })` + in-memory storage and a fake client.
@@ -565,8 +589,21 @@ data: { version: 3, subscriptions, payments } }` (each record with its own curre
         implementation-order step 3 — chart summaries and progress values (audit item 6), font-scale wrapping of
         `ListItem` subtitles/captions (7), section headers and announcements for failed saves and rate-state changes
         (11), contrast (AA, both themes) and touch targets (13), then a TalkBack check.
-  - [ ] **Phase 8D — Reliability improvements (next, not started)**: implementation-order steps 4 and 5 — stale flag
-        recomputation in `useConversion` (audit item 12) and the test gaps (14).
+  - [x] **Phase 8D — Reliability improvements** — **implementation complete; device verification
+        completed**: implementation-order steps 4 and 5 — stale flag recomputation in `useConversion` (audit item 12),
+        with the retry-timing fix (automatic retries now every 5 min, not 10) and the future-`fetchedAt` clock-skew
+        fix; and the test gaps (14): edit save path and reactivation, import settings failure, Settings backup/import
+        alerts, `DateField` Android path, `notificationSetup`, reminder permission rows. Persisted data v4
+        (`removedSubscriptionIds`, see "Payments" and "Persisted data"). All device checks on an Android device
+        completed and verified: ✓ the v3 → v4 upgrade of existing data (subscriptions and payments preserved),
+        ✓ a removed subscription's paid and failed payments still shown in Insights after a restart, ✓ export and
+        import of a backup containing a removed subscription, and ✓ the "out of date" exchange-rate note appearing on
+        a screen left open past 48 h.
+        Not done (low value): tests for the repository's defensive non-Zod rethrows. Known low-severity observations
+        from the pre-device review (no change planned): stored data edited by hand so that a removed id matches a
+        subscription record that fails validation shows that record's payments instead of hiding them (the app never
+        writes this, and import validation rejects it); `src/store/persistence.test.ts` clears only the v1
+        pre-upgrade copy in `beforeEach` (no test leaves a v2/v3 copy today).
         **Subscription lifecycle improvements** (added to 8D's scope):
     - _Active subscriptions_: Cancel subscription unchanged; "Delete subscription" renamed **Permanently delete
       subscription**, with its existing behaviour (deletes the subscription and all its payment records).
@@ -609,11 +646,11 @@ Implementation order:
    load~~ — done in Phase 8B.
 3. Accessibility pass: chart summaries, progress values, headers, announcements, font-scale wrapping, contrast and
    touch targets, then a TalkBack check. — Phase 8C, skipped / deferred.
-4. Small fixes: stale flag recomputation (12). (Route-param guards (16) were done in Phase 8A.) — Phase 8D.
-5. Test gaps (14). — Phase 8D.
+4. ~~Small fixes: stale flag recomputation (12)~~ — done in Phase 8D. (Route-param guards (16) were done in Phase 8A.)
+5. ~~Test gaps (14)~~ — done in Phase 8D.
 6. Android release config: version, Auto Backup decision, permissions review, tablet decision.
 7. EAS `production` / submit profiles (`preview` was added for Phase 8B device verification).
-8. Device verification on a preview build: Phase 6 scheduled billing-reminder delivery, rates offline/stale behaviour,
+8. Device verification on a preview build: Phase 6 scheduled billing-reminder delivery, rates offline behaviour,
    v2 → v3 upgrade, dark mode, 200% font scale, TalkBack.
 9. Store readiness: privacy policy, Data safety, listing and screenshots; update this roadmap.
 

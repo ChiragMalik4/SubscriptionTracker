@@ -40,6 +40,11 @@ export type SubscriptionState = {
   updateSubscription(id: string, changes: SubscriptionChanges): Promise<Subscription>;
   /** Permanently deletes the subscription and its payment history (cancelling keeps it). */
   removeSubscription(id: string): Promise<void>;
+  /**
+   * Removes a cancelled subscription from the list; its payments stay in `payments` as history
+   * (Insights keep showing them). Rejects for an active subscription.
+   */
+  removeFromList(id: string): Promise<void>;
   recordPayment(subscriptionId: string, draft: PaymentDraft): Promise<Payment>;
   removePayment(id: string): Promise<void>;
   /** What a backup of the stored data contains, and what it leaves out. */
@@ -145,6 +150,12 @@ export function createSubscriptionStore(repository: SubscriptionRepository): Sub
             })),
         ),
 
+      removeFromList: (id) =>
+        mutate(
+          () => repository.removeFromList(id),
+          () => set((state) => ({ subscriptions: state.subscriptions.filter((s) => s.id !== id) })),
+        ),
+
       recordPayment: (subscriptionId, draft) =>
         mutate(
           () => repository.recordPayment(subscriptionId, draft),
@@ -161,8 +172,8 @@ export function createSubscriptionStore(repository: SubscriptionRepository): Sub
 
       replaceAll: async (dataset) => {
         try {
-          const saved = await repository.replaceAll(dataset);
-          set({ ...saved, loadIssues: [], status: 'ready', error: null });
+          const { subscriptions, payments } = await repository.replaceAll(dataset);
+          set({ subscriptions, payments, loadIssues: [], status: 'ready', error: null });
         } catch (error) {
           await reload();
           set({ error: messageOf(error) });

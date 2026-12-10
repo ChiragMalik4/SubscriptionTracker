@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
-import { Alert, type AlertButton } from 'react-native';
+import { Alert, type AlertButton, Linking } from 'react-native';
 
 import { DEFAULT_SETTINGS } from '@/config/app.config';
 import { reminderPermissionStore } from '@/notifications/reminderPermission';
@@ -129,6 +129,30 @@ describe('SettingsScreen — preferences', () => {
       ).toBeOnTheScreen();
       expect(screen.getByText('Converted at rates from 5 Dec 2026 · offline')).toBeOnTheScreen();
     });
+
+    it('marks the rates out of date once they pass 48 hours, while the screen stays open', async () => {
+      jest.useFakeTimers();
+      try {
+        const HOUR = 60 * 60 * 1000;
+        exchangeRateStore.setState({
+          cache: {
+            INR: {
+              table: { base: 'INR', observedOn: '2026-12-05', rates: { USD: 0.012 } },
+              fetchedAt: new Date(Date.now() - 47 * HOUR).toISOString(),
+            },
+          },
+        });
+        await renderWithProviders(<SettingsScreen />);
+        expect(screen.getByText('Converted at rates from 5 Dec 2026')).toBeOnTheScreen();
+
+        await act(async () => jest.advanceTimersByTime(HOUR + 1));
+        expect(
+          screen.getByText('Converted at rates from 5 Dec 2026 · out of date'),
+        ).toBeOnTheScreen();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 
   it('saves the appearance', async () => {
@@ -154,6 +178,30 @@ describe('SettingsScreen — preferences', () => {
     await waitFor(() => expect(reminderPermissionStore.getState().permission).toBe('granted'));
   });
 
+  it('sends a blocked user to the system settings', async () => {
+    reminderPermissionStore.setState({ permission: 'blocked' });
+    const openSettings = jest.spyOn(Linking, 'openSettings').mockResolvedValue(undefined);
+    await renderWithProviders(<SettingsScreen />);
+    expect(screen.getByText(/Notifications are blocked for SubTrack/)).toBeOnTheScreen();
+    await fireEvent.press(screen.getByRole('button', { name: 'Open settings' }));
+    expect(openSettings).toHaveBeenCalledTimes(1);
+    openSettings.mockRestore();
+  });
+
+  it('explains a permission request that failed', async () => {
+    const initialPermission = reminderPermissionStore.getState();
+    reminderPermissionStore.setState({
+      permission: 'denied',
+      request: () => Promise.reject(new Error('Not available')),
+    });
+    await renderWithProviders(<SettingsScreen />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Turn on notifications' }));
+    await waitFor(() =>
+      expect(alert).toHaveBeenCalledWith('Couldn’t turn on notifications', 'Not available'),
+    );
+    reminderPermissionStore.setState({ request: initialPermission.request });
+  });
+
   it('reports a change that couldn’t be saved and keeps the old value', async () => {
     settingsStore.setState({
       update: () => Promise.reject(new Error('Saved by a newer version')),
@@ -176,7 +224,9 @@ describe('SettingsScreen — preferences', () => {
 
 describe('SettingsScreen — backup and data', () => {
   async function seed() {
-    await subscriptionStore.getState().replaceAll({ subscriptions: [netflix], payments: [paid] });
+    await subscriptionStore
+      .getState()
+      .replaceAll({ subscriptions: [netflix], payments: [paid], removedSubscriptionIds: [] });
   }
 
   it('exports a backup through the share sheet', async () => {
@@ -200,6 +250,7 @@ describe('SettingsScreen — backup and data', () => {
       exportSnapshot: async () => ({
         subscriptions: [netflix],
         payments: [],
+        removedSubscriptionIds: [],
         exclusions: {
           hiddenPayments: 2,
           invalidRecords: 0,
@@ -267,6 +318,114 @@ describe('SettingsScreen — backup and data', () => {
       ),
     );
     expect(subscriptionStore.getState().subscriptions).toEqual([netflix]);
+  });
+
+  describe('when something goes wrong', () => {
+    afterEach(() =>
+      subscriptionStore.setState({
+        exportSnapshot: initialSubscriptions.exportSnapshot,
+        replaceAll: initialSubscriptions.replaceAll,
+      }),
+    );
+
+    const validBackup = JSON.stringify({
+      format: 'subtrack-backup',
+      formatVersion: 1,
+      exportedAt: '2026-03-31T12:00:00.000Z',
+      settings: { version: 1, settings: DEFAULT_SETTINGS },
+      data: { version: 3, subscriptions: [{ ...netflix, id: 'x' }], payments: [] },
+    });
+
+    it('explains a backup that couldn’t be created', async () => {
+      subscriptionStore.setState({ exportSnapshot: () => Promise.reject(new Error('io')) });
+      await renderWithProviders(<SettingsScreen />);
+      await fireEvent.press(screen.getByText('Export backup'));
+      await waitFor(() => expect(alert).toHaveBeenCalledWith('Couldn’t create a backup', 'io'));
+      expect(mockFiles.share).not.toHaveBeenCalled();
+    });
+
+    it('explains a share that failed, or that isn’t available', async () => {
+      await seed();
+      mockFiles.share.mockRejectedValueOnce(new Error('Share sheet closed unexpectedly'));
+      await renderWithProviders(<SettingsScreen />);
+      await fireEvent.press(screen.getByText('Export backup'));
+      await waitFor(() =>
+        expect(alert).toHaveBeenCalledWith(
+          'Couldn’t export the backup',
+          'Share sheet closed unexpectedly',
+        ),
+      );
+
+      mockFiles.share.mockResolvedValueOnce(false);
+      await fireEvent.press(screen.getByText('Export backup'));
+      await waitFor(() =>
+        expect(alert).toHaveBeenCalledWith(
+          'Can’t export',
+          'Sharing files isn’t available on this device.',
+        ),
+      );
+    });
+
+    it('says “Please try again.” for an error without a message', async () => {
+      await seed();
+      mockFiles.share.mockRejectedValueOnce('unknown');
+      await renderWithProviders(<SettingsScreen />);
+      await fireEvent.press(screen.getByText('Export backup'));
+      await waitFor(() =>
+        expect(alert).toHaveBeenCalledWith('Couldn’t export the backup', 'Please try again.'),
+      );
+    });
+
+    it('explains a file that couldn’t be opened, or is too large', async () => {
+      mockFiles.pick.mockRejectedValueOnce(new Error('Permission denied'));
+      await renderWithProviders(<SettingsScreen />);
+      await fireEvent.press(screen.getByText('Import backup'));
+      await waitFor(() =>
+        expect(alert).toHaveBeenCalledWith('Couldn’t open the file', 'Permission denied'),
+      );
+
+      mockFiles.pick.mockResolvedValueOnce({ kind: 'too-large' });
+      await fireEvent.press(screen.getByText('Import backup'));
+      await waitFor(() =>
+        expect(alert).toHaveBeenLastCalledWith(
+          'Can’t import this file',
+          expect.stringMatching(/too large/i),
+        ),
+      );
+    });
+
+    it('treats dismissing the confirmation as Cancel', async () => {
+      await seed();
+      mockFiles.pick.mockResolvedValue({ kind: 'file', name: 'b.json', text: validBackup });
+      await renderWithProviders(<SettingsScreen />);
+      await fireEvent.press(screen.getByText('Import backup'));
+      await waitFor(() => expect(lastAlert()[0]).toBe('Replace all data?'));
+
+      const options = alert.mock.calls.at(-1)?.[3] as { onDismiss?: () => void };
+      await act(async () => options.onDismiss?.());
+      expect(subscriptionStore.getState().subscriptions).toEqual([netflix]);
+      // The flow ended: the button works again.
+      await fireEvent.press(screen.getByText('Import backup'));
+      await waitFor(() => expect(mockFiles.pick).toHaveBeenCalledTimes(2));
+    });
+
+    it('reports a failed import with its reason, keeping the existing data', async () => {
+      await seed();
+      subscriptionStore.setState({ replaceAll: () => Promise.reject(new Error('Disk full')) });
+      mockFiles.pick.mockResolvedValue({ kind: 'file', name: 'b.json', text: validBackup });
+      await renderWithProviders(<SettingsScreen />);
+      await fireEvent.press(screen.getByText('Import backup'));
+      await waitFor(() => expect(lastAlert()[0]).toBe('Replace all data?'));
+      await pressAlertButton('Replace');
+
+      await waitFor(() =>
+        expect(alert).toHaveBeenLastCalledWith(
+          'Import failed',
+          'Disk full\n\nNothing was changed: your existing data and settings are kept.',
+        ),
+      );
+      expect(subscriptionStore.getState().subscriptions).toEqual([netflix]);
+    });
   });
 
   it('does nothing when the picker is cancelled', async () => {

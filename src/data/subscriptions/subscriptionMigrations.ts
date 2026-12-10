@@ -11,14 +11,17 @@ import { type IsoDate, isIsoDate } from '@/domain/date/isoDate';
  * - v1: `{ version, subscriptions }`
  * - v2: `{ version, subscriptions, payments }`; subscriptions gain `paymentsTrackedFrom`.
  * - v3: subscriptions and payments gain `currency` (their own original currency).
+ * - v4: the envelope gains `removedSubscriptionIds` (subscriptions removed from the list whose
+ *   payments are kept as history).
  */
-export const SUBSCRIPTIONS_DATA_VERSION = 3;
+export const SUBSCRIPTIONS_DATA_VERSION = 4;
 
 /** Steps that need the current date receive it here, keeping each step a pure function. */
 export function createSubscriptionMigrations({ today }: { today: IsoDate }): MigrationMap {
   return {
     1: (data) => upgradeV1ToV2(data, today),
     2: upgradeV2ToV3,
+    3: upgradeV3ToV4,
   };
 }
 
@@ -72,4 +75,13 @@ export function upgradeV2ToV3(data: unknown) {
     subscriptions: subscriptions.map(withCurrency),
     payments: payments.map(withCurrency),
   };
+}
+
+/**
+ * v3 → v4: adds an empty `removedSubscriptionIds`. Records are unchanged: nothing had been
+ * removed from the list before v4 (payments without a subscription stay hidden, as before).
+ */
+export function upgradeV3ToV4(data: unknown) {
+  const { subscriptions, payments } = v2EnvelopeSchema.parse(data);
+  return { version: 4, subscriptions, payments, removedSubscriptionIds: [] as unknown[] };
 }

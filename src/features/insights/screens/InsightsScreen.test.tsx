@@ -181,7 +181,7 @@ describe('InsightsScreen', () => {
     // Through the real store and repository (device storage mocked), as in the app.
     await asyncKeyValueStorage.setItem(
       SUBSCRIPTIONS_STORAGE_KEY,
-      JSON.stringify({ version: 3, subscriptions, payments }),
+      JSON.stringify({ version: 4, subscriptions, payments, removedSubscriptionIds: [] }),
     );
     await subscriptionStore.getState().hydrate();
     await renderWithProviders(<InsightsScreen />);
@@ -313,6 +313,47 @@ describe('InsightsScreen', () => {
         expect(charts()).toHaveLength(2);
         expect(screen.getByText('Monthly trend')).toBeOnTheScreen();
       }
+    });
+
+    it('keeps counting a subscription removed from the list, under its saved name', async () => {
+      const gym = buildSubscription({
+        id: 'gym',
+        name: 'Gym',
+        category: 'health',
+        status: 'cancelled',
+      });
+      const gymPaid = buildPaidPayment({
+        id: 'gym-feb',
+        subscriptionId: 'gym',
+        subscriptionName: 'Gym (old plan)',
+        category: 'health',
+        dueDate: '2026-02-07',
+        paidOn: '2026-02-10',
+        amount: 50000,
+      });
+      // Through the real store and repository: saved, then removed from the list.
+      await subscriptionStore.getState().replaceAll({
+        subscriptions: [...subscriptions, gym],
+        payments: [...payments, gymPaid],
+        removedSubscriptionIds: [],
+      });
+      await subscriptionStore.getState().removeFromList('gym');
+      expect(subscriptionStore.getState().subscriptions.map((s) => s.id)).not.toContain('gym');
+      await renderWithProviders(<InsightsScreen />);
+
+      await fireEvent.press(previousButton());
+      expect(screen.getByRole('header', { name: 'February 2026' })).toBeOnTheScreen();
+      expect(screen.getByText('Gym (old plan)')).toBeOnTheScreen();
+      expect(screen.getByText('Paid 10 Feb 2026 · Health & Fitness')).toBeOnTheScreen();
+      // Listed, but there is no subscription left to open.
+      expect(screen.queryByRole('button', { name: /Gym/ })).toBeNull();
+      // Netflix ₹649 + Gym ₹500 in the total and the categories.
+      expect(screen.getByText('₹1,149.00')).toBeOnTheScreen();
+      expect(screen.getByText('Health & Fitness')).toBeOnTheScreen();
+
+      await fireEvent.press(screen.getByRole('button', { name: '3 months' }));
+      // ₹1,417 as before, plus the removed subscription's ₹500.
+      expect(screen.getByText('₹1,917.00')).toBeOnTheScreen();
     });
 
     it('lists the month’s payments and keeps failed attempts apart from the total', async () => {
