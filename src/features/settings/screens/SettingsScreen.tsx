@@ -11,7 +11,7 @@ import { useDataManagement } from '../hooks/useDataManagement';
 
 /**
  * Preferences (appearance, currency, reminders) and data management (backup export/import, clear
- * all). The account row is a placeholder until Phase 9.
+ * all), plus the app version.
  */
 export function SettingsScreen() {
   const version = Constants.expoConfig?.version ?? '—';
@@ -21,14 +21,6 @@ export function SettingsScreen() {
     <Screen>
       <ScreenHeader title="Settings" />
       <SettingsNotice />
-
-      <SettingsGroup>
-        <ListItem
-          leading={<Avatar icon="person-outline" size="lg" />}
-          title="SubTrack"
-          subtitle="Manage your account"
-        />
-      </SettingsGroup>
 
       <SettingsGroup title="App preferences">
         <AppearanceSetting />

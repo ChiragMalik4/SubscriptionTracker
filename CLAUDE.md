@@ -12,7 +12,7 @@ access is fetching exchange rates (Frankfurter).
 - Expo Router (file-based routes in `src/app/`, typed routes enabled)
 - Styling: React Native `StyleSheet` only — no UI kits
 - Testing: Jest 30 + `jest-expo`
-- Package manager: npm
+- Package manager: npm; Node `^22.13.0 || ^24.3.0 || >=26.0.0` (`engines` in `package.json`, as React Native requires)
 
 ## Commands
 
@@ -572,7 +572,7 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
     backup, uninstall the APK, install from Play, then import.
 - **Android release config** (Phase 8 step 6, `app.json`):
   - _Version_: `expo.version` is `1.0.0` (first store release), semantic versioning, changed by hand in a release
-    commit; `package.json`'s `version` is npm-only. The persisted data version is independent of it.
+    commit; keep `package.json`'s `version` (npm-only) equal to it. The persisted data version is independent of it.
   - _Auto Backup_: `android.allowBackup: true`, explicitly, with no custom rules. AsyncStorage keeps every SubTrack
     key in one SQLite file (`RKStorage`): subscriptions, recovery copies, settings and the rate cache are backed up
     together and can't be excluded one by one. Restored data goes through the normal load path (validation,
@@ -681,6 +681,9 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
         Firebase permissions listed) — not inspected yet, so the Firebase permissions are unverified.
 - [ ] **Phase 9 — Portfolio Readiness (active)** — present the project so that others can understand, run and try it:
       README, real screenshots and a demo, and repository presentation.
+  - [x] Stage 1 — Settings cleanup and package housekeeping: the non-functional "Manage your account" row removed (accounts
+        are Phase 10), `package.json` version and Node `engines`, `@testing-library/react-native` moved to
+        `devDependencies`, APK/AAB files ignored by Git. No dependency version changed.
 - [ ] Phase 10 — Backend, authentication, cloud sync
 
 ### Phase 8 plan (from the pre-Phase-8 audit)

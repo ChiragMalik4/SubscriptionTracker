@@ -64,6 +64,16 @@ beforeEach(async () => {
 
 afterEach(() => alert.mockRestore());
 
+describe('SettingsScreen — layout', () => {
+  it('shows its sections, without an account row (there are no accounts)', async () => {
+    await renderWithProviders(<SettingsScreen />);
+    for (const title of ['App preferences', 'Data & backup', 'About', 'App version']) {
+      expect(screen.getByText(title)).toBeOnTheScreen();
+    }
+    expect(screen.queryByText(/account/i)).not.toBeOnTheScreen();
+  });
+});
+
 describe('SettingsScreen — preferences', () => {
   it('changes the display currency, saying that saved amounts never change', async () => {
     await renderWithProviders(<SettingsScreen />);

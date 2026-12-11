@@ -18,6 +18,10 @@ expo-env.d.ts
 *.key
 *.mobileprovision
 
+# Build artifacts
+*.apk
+*.aab
+
 # Google Play service account keys (stored on EAS, never in the repository)
 *service-account*.json
 *service_account*.json
