@@ -33,6 +33,14 @@ eas submit -p android --profile production --id <build-id>   # upload that .aab 
 
 Windows: dev dependencies need the separator: `npx expo install <pkg> "--" --dev`.
 
+## Licence & CI
+
+- **Licence**: MIT (`LICENSE`, copyright 2026 Chirag Malik).
+- **CI**: GitHub Actions, `.github/workflows/ci.yml`. Runs on every push to `main` and on pull requests targeting
+  `main`: Node 24 on Ubuntu with the npm cache, `npm ci`, then `npm run validate` (type check, lint, formatting, tests).
+  The token is read-only (`contents: read`), no secrets are used, and the only actions are GitHub's own `checkout`
+  and `setup-node`. It doesn't build, deploy or publish anything. Keep its Node version within `engines`.
+
 ## Architecture
 
 Layered; dependencies point **downward only**:
@@ -684,6 +692,8 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
   - [x] Stage 1 — Settings cleanup and package housekeeping: the non-functional "Manage your account" row removed (accounts
         are Phase 10), `package.json` version and Node `engines`, `@testing-library/react-native` moved to
         `devDependencies`, APK/AAB files ignored by Git. No dependency version changed.
+  - [x] Stage 2 — GitHub infrastructure: MIT `LICENSE` and the CI workflow (see "Licence & CI"; its first run on GitHub
+        happens with the first push).
 - [ ] Phase 10 — Backend, authentication, cloud sync
 
 ### Phase 8 plan (from the pre-Phase-8 audit)
