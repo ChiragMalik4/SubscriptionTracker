@@ -2,7 +2,7 @@
   "expo": {
     "name": "SubTrack",
     "slug": "subtrack",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "scheme": "subtrack",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -13,6 +13,12 @@
     },
     "android": {
       "package": "com.chiragmalik.subtrack",
+      "allowBackup": true,
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#9559E2",
         "foregroundImage": "./assets/android-icon-foreground.png",

@@ -18,6 +18,13 @@ expo-env.d.ts
 *.key
 *.mobileprovision
 
+# Google Play service account keys (stored on EAS, never in the repository)
+*service-account*.json
+*service_account*.json
+*serviceaccount*.json
+# Google Cloud's default key file name: <project-id>-<12 hex characters>.json
+*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json
+
 # Metro
 .metro-health-check*
 

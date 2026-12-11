@@ -10,3 +10,11 @@ export const spacing = {
 } as const;
 
 export type SpacingToken = keyof typeof spacing;
+
+/**
+ * Screen layout limits. Content is centred and capped at `maxContentWidth` so tablets, foldables
+ * and landscape windows don't stretch cards and forms edge to edge; phones (narrower) are unchanged.
+ */
+export const layout = {
+  maxContentWidth: 720,
+} as const;

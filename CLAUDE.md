@@ -27,6 +27,8 @@ npx expo install <pkg>   # ALWAYS use for adding dependencies (SDK-compatible ve
 npx expo-doctor          # diagnose dependency/config issues
 eas build -p android --profile development   # development build (EAS cloud, needs `eas login`)
 eas build -p android --profile preview       # preview build: installable release APK, no dev client
+eas build -p android --profile production    # store build: signed .aab, versionCode auto-incremented
+eas submit -p android --profile production --id <build-id>   # upload that .aab as a DRAFT production release
 ```
 
 Windows: dev dependencies need the separator: `npx expo install <pkg> "--" --dev`.
@@ -161,6 +163,11 @@ Planned additions: `components/form/`.
   `SubscriptionFormScreen`. Fields low in a form use `useScrollIntoViewOnFocus` to stay visible while typing.
   (`react-native-keyboard-controller` would be the fuller solution but is not in Expo Go.)
   Loading/empty/error/not-found states use `LoadingState` / `EmptyState`.
+- **Wide windows** (Phase 8 release config): `Screen` centres its content and caps it at `theme.layout.maxContentWidth`
+  (720 dp, `src/theme/spacing.ts`), so tablets, foldables and landscape windows don't stretch cards and forms edge to
+  edge; phones (narrower) are unchanged. There is no separate tablet layout. Android 16 (`targetSdk` 36) ignores the
+  portrait lock on large screens, so the app can rotate there. The first release targets phones (not advertised
+  for tablets); `ios.supportsTablet` is unchanged.
 - `Button` variants: `primary`, `secondary`, `danger` (secondary styling, danger text — destructive actions).
 - Destructive actions confirm with `Alert.alert` (dismiss + destructive button) before calling the store. The
   dismiss button is "Cancel", except where that would be ambiguous ("Keep subscription" when cancelling one).
@@ -505,8 +512,8 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
   build** is the reference for notification testing (delivery, channel, icon, taps from a killed app, reboot).
   Phase 6 status on an Android device (EAS development build): the implementation and the notification
   infrastructure (permission prompt, `payment-reminders` channel, local delivery, icon) and tapping a reminder opening
-  the subscription's details (warm start: app running in the background; cold start: app not running) are verified;
-  **pending** end-to-end check: a real billing reminder firing at its scheduled time. Phases 7 and 7.1 were tested on an Android device with a development APK: settings,
+  the subscription's details (warm start: app running in the background; cold start: app not running) are verified,
+  and so is the end-to-end check: a real billing reminder firing at its scheduled time. Phases 7 and 7.1 were tested on an Android device with a development APK: settings,
   backup import/export, recovery, Clear All, currency switching, rate refresh (live Frankfurter) and the converted
   Subscriptions list.
 
@@ -538,8 +545,47 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
   the Android `versionCode`): `development` — dev client, internal APK; `preview` — release-like build without the
   dev client (JS bundled, no Metro), `distribution: internal`, `android.buildType: apk`, remote credentials. Use
   `preview` for device verification that a development build can't give (splash screen, launcher/themed icons,
-  release behaviour); install the APK from the build page or with `adb install`. No `production` profile or submit
-  config yet (Phase 8 step 7).
+  release behaviour); install the APK from the build page or with `adb install`. `production` — store distribution,
+  `android.buildType: app-bundle` (`.aab` for Play), `autoIncrement: true` (EAS raises the remote `versionCode` on
+  every production build; never set `versionCode` in `app.json`).
+- **Google Play submission** (Phase 8 step 7, `eas.json` `submit.production`, the only submit profile): `track: production`,
+  `releaseStatus: draft`. `eas submit` uploads the `.aab` to the Production track as a **draft** release: nobody gets it
+  until the release is reviewed and rolled out by hand in Play Console. Decision: publish directly to Production; no
+  internal or closed testing profiles. (Google can still require a closed test before it grants production access, see
+  below.) **Deferred**: the project's focus is the portfolio (Phase 9). The profile can stay unused: only `eas submit`
+  and EAS auto-submit builds read it, and it holds no credentials.
+  - _Workflow_: bump `expo.version` → `npm run validate` → commit (EAS also uploads uncommitted changes, so build store
+    releases from a clean tree) → `eas build -p android --profile production` →
+    `eas submit -p android --profile production --id <build-id>` (name the build; don't rely on `--latest`) → Play
+    Console: add release notes, review the draft, send it for review and start the rollout.
+  - _Credentials_: the Google Play service account key is stored **on EAS only** (`eas credentials --platform android`),
+    never in the repository; no `serviceAccountKeyPath` in `eas.json`. `.gitignore` covers service account key file names
+    (including Google's default `<project-id>-<12 hex>.json`) as a safeguard only: a renamed key wouldn't match, so
+    keep any local copy outside the project folder. The upload keystore is managed by EAS; Google holds the app signing
+    key (Play App Signing).
+  - _Manual setup, not done yet_: verified Play developer account and the SubTrack app created in Play Console; Google
+    Cloud service account with the Google Play Android Developer API enabled, invited in Play Console for SubTrack only
+    (not Admin); its key uploaded to EAS; store listing, privacy policy and app content forms (step 9); production
+    access. Personal developer accounts created after 13 November 2023 can't use the Production track until a closed
+    test with at least 12 testers opted in for 14 days in a row is done and Google approves the application.
+  - A Play build is signed with a different key than development/preview APKs, so it can't update them: export a
+    backup, uninstall the APK, install from Play, then import.
+- **Android release config** (Phase 8 step 6, `app.json`):
+  - _Version_: `expo.version` is `1.0.0` (first store release), semantic versioning, changed by hand in a release
+    commit; `package.json`'s `version` is npm-only. The persisted data version is independent of it.
+  - _Auto Backup_: `android.allowBackup: true`, explicitly, with no custom rules. AsyncStorage keeps every SubTrack
+    key in one SQLite file (`RKStorage`): subscriptions, recovery copies, settings and the rate cache are backed up
+    together and can't be excluded one by one. Restored data goes through the normal load path (validation,
+    migrations, newer-version protection); exported backup files live in the cache folder, which isn't backed up.
+  - _Permissions_: `android.blockedPermissions` removes `SYSTEM_ALERT_WINDOW` (template; no overlays) and
+    `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` (expo-file-system; export uses the cache folder plus the share
+    sheet, import the system document picker — neither needs them) with `tools:node="remove"`, which also strips them
+    from library manifests. Kept: `INTERNET` (exchange rates), `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED`
+    (expo-notifications: reminders, rescheduled after reboot), `VIBRATE` (template). No exact-alarm permission.
+    expo-notifications bundles `firebase-messaging` on Android even with `enableRemoteNotifications: false` (iOS
+    only); its permissions (expected `WAKE_LOCK`, `ACCESS_NETWORK_STATE`, `com.google.android.c2dm.permission.RECEIVE`)
+    are not visible in the generated config and must be checked in a built APK's merged manifest before deciding
+    whether to block `c2dm.RECEIVE`.
 - `expo-document-picker` (~58.0), `expo-file-system` (~58.0, the `File`/`Paths` API) and `expo-sharing` (~58.0,
   config plugin in `app.json`): backup import/export, used only by `features/settings/backupFiles.ts`.
   document-picker and sharing are native modules: the **development build must be rebuilt** to include them.
@@ -557,8 +603,8 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
 - [x] Phase 4.1 — Manual payment tracking, payment history, Insights integration, cancellation and deletion behaviour
 - [x] Phase 5 — Search, filter, sort
 - [x] Phase 6 — Reminders (expo-notifications, development build) — implementation and Android notification
-      infrastructure verified on device, and tap → subscription details verified (warm and cold start);
-      billing-reminder delivery at its scheduled time still pending end-to-end device verification (see Testing)
+      infrastructure verified on device, tap → subscription details verified (warm and cold start), and a billing
+      reminder delivered at its scheduled time verified end to end (see Testing)
 - [x] Phase 7 — Settings and data management (commit `b188a4a`, pushed): display currency, theme (System/Light/Dark),
       default reminder lead time, JSON backup export/import (all-or-nothing validation, pre-import snapshots), data
       recovery (recovery copies disclosed on export, newer-version settings protection) and Clear All. Development APK
@@ -567,13 +613,23 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
       every subscription and payment (data v3, existing records → INR), cached rates (12 h refresh, 48 h stale, 5 min
       backoff), offline and missing-rate handling (excluded amounts, never shown with the display symbol),
       currency-aware spending maths. Currency switching, rate refresh and the Subscriptions list display tested on an
-      Android device; the Frankfurter integration works on device.
-- [ ] **Phase 8 — Polish & release preparation (in progress)** — see "Phase 8 plan" below.
-  - [x] Phase 8A — Crash resilience (commit `3ab6b0d`): root `ErrorBoundary` with themed fallback and Try again,
-        `+not-found` route, `[id]` route-param guards with a safe "Go back" (audit items 1, 10, 16). Pending device
-        checks: force a render error on a development build (fallback in light and dark, Try again), and open an
-        unknown link (`subtrack://does-not-exist`) and a malformed subscription link (`subtrack://subscription/%20`)
-        on a cold start, e.g. with `adb shell am start -a android.intent.action.VIEW -d <url>`.
+      Android device; the Frankfurter integration works on device. The v2 → v3 upgrade of existing data was verified
+      on device. Online conversion and rate refresh are supported
+      for this release; offline exchange-rate behaviour (cached or missing rates while offline) is **deferred / out
+      of scope for this release** — the code handles it, but it isn't a release requirement or a pending check.
+- [ ] **Phase 8 — Polish & release preparation** — implementation complete, except the deferred 8C; what is left is
+      listed here and isn't the active work (that is Phase 9):
+  - _Verified on device_: 8A, 8B, 8B.1 and 8D, and the phone checks of 8E on the preview APK.
+  - _Pending, required before sharing an APK publicly_: the merged-manifest inspection (8E).
+  - _Pending, optional_: a tablet/foldable run and an Auto Backup restore (8E).
+  - _Deferred_: the accessibility pass (8C, with the 200% font scale and TalkBack checks), and Google Play preparation
+    and submission (the manual part of step 7, and step 9). Nothing has been submitted to Play.
+  - [x] Phase 8A — Crash resilience (commit `3ab6b0d`) — **implementation complete; device verification
+        completed**: root `ErrorBoundary` with themed fallback and Try again, `+not-found` route, `[id]` route-param
+        guards with a safe "Go back" (audit items 1, 10, 16). Device checks completed and verified: ✓ a forced render
+        error on a development build (fallback in light and dark, Try again), and ✓ an unknown link
+        (`subtrack://does-not-exist`) and ✓ a malformed subscription link (`subtrack://subscription/%20`) opened on a
+        cold start.
   - [x] Phase 8B — Branding & splash (commit `29d9a3e`) — **implementation complete; device verification completed**:
         app icon, adaptive icon (foreground/background/monochrome) and splash derived from the approved concept;
         `expo-splash-screen` added, splash held until fonts and settings are ready (audit items 2 and 5; the
@@ -612,7 +668,20 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
       payments stay visible in monthly Insights after the subscription is gone. Permanently deleting removes the
       subscription and all its payment records.
     - _Excluded_: no archive feature, no restoration, no archived-subscriptions screen.
-- [ ] Phase 9 — Backend, auth, cloud sync
+  - [ ] Phase 8E — Android release configuration — **implementation complete; preview APK tested on a phone; three
+        checks pending (one required before sharing an APK, two optional)**: version `1.0.0`, EAS `production` profile (app bundle, `autoIncrement`), Auto
+        Backup explicitly on, `SYSTEM_ALERT_WINDOW` and the storage permissions blocked, `Screen` content capped at
+        720 dp (see "Android release config" and "Wide windows"). Device checks on the new preview APK completed and
+        verified: ✓ existing phone layouts, ✓ subscription and payment history, ✓ backup export and import without the
+        removed storage permissions, ✓ notification permissions and reminders, ✓ light and dark themes, and ✓ general
+        app functionality after installing the new build. Pending, optional device checks: an Auto Backup
+        restore (`adb shell bmgr`), and a tablet/foldable run (centred content, rotation). Pending technical check,
+        required before sharing an APK publicly: the merged
+        manifest of the built APK, read with `aapt dump permissions` or the APK analyzer (blocked permissions gone,
+        Firebase permissions listed) — not inspected yet, so the Firebase permissions are unverified.
+- [ ] **Phase 9 — Portfolio Readiness (active)** — present the project so that others can understand, run and try it:
+      README, real screenshots and a demo, and repository presentation.
+- [ ] Phase 10 — Backend, authentication, cloud sync
 
 ### Phase 8 plan (from the pre-Phase-8 audit)
 
@@ -621,8 +690,8 @@ Findings by priority:
 - **Critical**: (1) no error boundary — a render error crashes/blanks a release build (export `ErrorBoundary` from
   the root layout); (2) app icon, adaptive icon and splash are still Expo template placeholders; (3) `eas.json` has
   only `development` — add `preview` (APK) and `production` (AAB, auto-incremented versionCode with the remote
-  version source), set the app version, add submit config; (4) Phase 6 end-to-end checks: tap → details verified
-  (warm and cold start); still pending: a real billing reminder firing at its scheduled time.
+  version source), set the app version, add submit config; (4) Phase 6 end-to-end checks — done: tap → details
+  (warm and cold start) and a real billing reminder firing at its scheduled time, both verified on device.
 - **High**: (5) no splash configuration (`expo-splash-screen` plugin; keep the native splash until settings load —
   the root layout currently renders nothing meanwhile); (6) `BarChart` is `accessibilityRole="image"` with no label,
   `ProgressBar` has no value; (7) `ListItem` subtitle/caption are `numberOfLines={1}` — long captions (e.g. converted
@@ -648,13 +717,20 @@ Implementation order:
    touch targets, then a TalkBack check. — Phase 8C, skipped / deferred.
 4. ~~Small fixes: stale flag recomputation (12)~~ — done in Phase 8D. (Route-param guards (16) were done in Phase 8A.)
 5. ~~Test gaps (14)~~ — done in Phase 8D.
-6. Android release config: version, Auto Backup decision, permissions review, tablet decision.
-7. EAS `production` / submit profiles (`preview` was added for Phase 8B device verification).
-8. Device verification on a preview build: Phase 6 scheduled billing-reminder delivery, rates offline behaviour,
-   v2 → v3 upgrade, dark mode, 200% font scale, TalkBack.
-9. Store readiness: privacy policy, Data safety, listing and screenshots; update this roadmap.
+6. ~~Android release config: version, Auto Backup decision, permissions review, tablet decision~~ — implemented in
+   Phase 8E (preview APK tested on a phone; remaining checks listed there; `c2dm.RECEIVE` decided after the
+   merged-manifest check).
+7. ~~EAS `production` / submit profiles~~ — configured: build profile in Phase 8E, submit profile (Production track,
+   draft). **Deferred**, not the next task: the service account key on EAS and the Play Console setup (see "Google Play
+   submission"), then the first production build and submission.
+8. ~~Device verification: Phase 6 scheduled billing-reminder delivery, v2 → v3 and v3 → v4 data migrations, dark
+   mode~~ — done (both migrations verified on device).
+   Offline exchange-rate behaviour is deferred / out of scope for this release; the 200% font scale and TalkBack
+   checks belong to the deferred accessibility pass (step 3, Phase 8C).
+9. Store readiness: privacy policy, Data safety, listing and store screenshots. — **Deferred** with the Play
+   submission.
 
-Deferred to Phase 9 (backend/cloud sync): accounts and multi-device sync (with conflict handling — the single
+Deferred to Phase 10 (backend/cloud sync): accounts and multi-device sync (with conflict handling — the single
 envelope design needs revisiting), server-side or historical exchange rates (per-payment-date conversion), server
 push, crash reporting/analytics, a restore UI for recovery copies and cloud-kept backups, per-subscription reminder
 times and a saved sort preference.

@@ -90,6 +90,10 @@ const createStyles = (theme: Theme) =>
       backgroundColor: theme.colors.background,
     },
     content: {
+      // Centred and capped on wide windows (tablets, foldables, landscape); full width on phones.
+      width: '100%',
+      maxWidth: theme.layout.maxContentWidth,
+      alignSelf: 'center',
       paddingHorizontal: theme.spacing.lg,
       paddingTop: theme.spacing.lg,
       paddingBottom: theme.spacing.xl,

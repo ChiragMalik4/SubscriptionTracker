@@ -1,4 +1,5 @@
 import { screen } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
 
 import { renderWithProviders } from '@/test/render';
 
@@ -33,4 +34,27 @@ describe('Screen', () => {
       keyboardVerticalOffset: 56,
     });
   });
+
+  it.each([true, false])(
+    'centres its content and caps its width on wide windows (scroll: %s)',
+    async (scroll) => {
+      await renderWithProviders(
+        <Screen scroll={scroll}>
+          <Text>Wide</Text>
+        </Screen>,
+      );
+      const capped = screen.container.queryAll(
+        (node) =>
+          StyleSheet.flatten(node.props.style ?? node.props.contentContainerStyle)?.maxWidth ===
+          720,
+      );
+      expect(capped.length).toBeGreaterThan(0);
+      expect(
+        StyleSheet.flatten(capped[0]!.props.style ?? capped[0]!.props.contentContainerStyle),
+      ).toMatchObject({
+        width: '100%',
+        alignSelf: 'center',
+      });
+    },
+  );
 });
