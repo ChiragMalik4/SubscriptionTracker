@@ -9,7 +9,6 @@ import {
   buildSubscriptionList as buildWithConversion,
   DEFAULT_LIST_QUERY,
   hasPanelSettings,
-  isFilteredQuery,
   type ListQuery,
   noResultsMessage,
   normalizeSearchText,
@@ -278,14 +277,6 @@ describe('query helpers', () => {
   it('normalises search text', () => {
     expect(normalizeSearchText('  Café   CLUB ')).toBe('cafe club');
     expect(normalizeSearchText('   ')).toBe('');
-  });
-
-  it('knows when the list is filtered (sorting never filters)', () => {
-    expect(isFilteredQuery(DEFAULT_LIST_QUERY)).toBe(false);
-    expect(isFilteredQuery(query({ sort: 'price', search: '  ' }))).toBe(false);
-    expect(isFilteredQuery(query({ search: 'n' }))).toBe(true);
-    expect(isFilteredQuery(query({ status: 'active' }))).toBe(true);
-    expect(isFilteredQuery(query({ category: 'music' }))).toBe(true);
   });
 
   it('summarises the category and sort chosen in the panel', () => {

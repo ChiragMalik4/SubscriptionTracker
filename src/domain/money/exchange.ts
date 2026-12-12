@@ -116,8 +116,3 @@ export function convertTotals(totals: CurrencyTotals, conversion: Conversion): C
     complete: currenciesIn(unconverted).length === 0,
   };
 }
-
-/** True when the conversion changed anything: some amount was in another currency. */
-export function involvesOtherCurrencies(totals: CurrencyTotals, to: CurrencyCode): boolean {
-  return currenciesIn(totals).some((currency) => currency !== to);
-}

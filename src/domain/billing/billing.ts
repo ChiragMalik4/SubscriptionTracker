@@ -21,10 +21,6 @@ const CYCLE_RULES: Record<BillingCycle, CycleRule> = {
   yearly: { unit: 'month', length: 12, perYear: 1 },
 };
 
-export function billingPeriodsPerYear(cycle: BillingCycle): number {
-  return CYCLE_RULES[cycle].perYear;
-}
-
 /**
  * The `index`-th billing date (0 = the anchor). Always computed from the anchor, never by
  * stepping from the previous date, so month-end anchors do not drift:

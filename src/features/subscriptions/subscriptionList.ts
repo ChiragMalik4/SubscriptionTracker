@@ -84,13 +84,6 @@ export function normalizeSearchText(text: string): string {
     .trim();
 }
 
-/** Search, status or category narrow the list; sorting never does. */
-export function isFilteredQuery(query: ListQuery): boolean {
-  return (
-    normalizeSearchText(query.search) !== '' || query.status !== 'all' || query.category !== 'all'
-  );
-}
-
 /** Whether the filter panel holds non-default choices (shown as a summary while it is closed). */
 export function hasPanelSettings(query: ListQuery): boolean {
   return query.category !== 'all' || query.sort !== DEFAULT_LIST_QUERY.sort;

@@ -3,7 +3,6 @@ import {
   convertAmount,
   convertTotals,
   currenciesIn,
-  involvesOtherCurrencies,
   rateBetween,
   type RateTable,
   roundMinor,
@@ -99,12 +98,6 @@ describe('per-currency totals', () => {
 
   it('lists non-zero currencies in supported order', () => {
     expect(currenciesIn({ AED: 1, INR: 2, USD: 0 })).toEqual(['INR', 'AED']);
-  });
-
-  it('knows whether another currency is involved', () => {
-    expect(involvesOtherCurrencies({ INR: 5 }, 'INR')).toBe(false);
-    expect(involvesOtherCurrencies({ INR: 5, USD: 1 }, 'INR')).toBe(true);
-    expect(involvesOtherCurrencies({ INR: 5, USD: 0 }, 'INR')).toBe(false);
   });
 });
 

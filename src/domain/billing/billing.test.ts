@@ -1,7 +1,6 @@
 import {
   billingDateAt,
   billingDatesInRange,
-  billingPeriodsPerYear,
   isBillingDate,
   nextBillingDate,
   previousBillingDate,
@@ -129,13 +128,6 @@ describe('billingDatesInRange', () => {
 });
 
 describe('cost normalisation', () => {
-  it('knows periods per year', () => {
-    expect(billingPeriodsPerYear('weekly')).toBe(52);
-    expect(billingPeriodsPerYear('monthly')).toBe(12);
-    expect(billingPeriodsPerYear('quarterly')).toBe(4);
-    expect(billingPeriodsPerYear('yearly')).toBe(1);
-  });
-
   it('computes exact yearly costs', () => {
     expect(yearlyCost(64900, 'monthly')).toBe(778800);
     expect(yearlyCost(10000, 'weekly')).toBe(520000);

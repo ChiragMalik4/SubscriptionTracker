@@ -17,14 +17,6 @@ export type AppSettings = {
   reminderDaysBefore: ReminderLeadDays | null;
 };
 
-export function isThemeSetting(value: unknown): value is ThemeSetting {
-  return (THEME_PREFERENCES as readonly unknown[]).includes(value);
-}
-
-export function isReminderLeadDays(value: unknown): value is ReminderLeadDays {
-  return (REMINDER_LEAD_DAYS as readonly unknown[]).includes(value);
-}
-
 /** The reminder timing for a lead time at a fixed time of day, or null when reminders are off. */
 export function reminderTiming(
   daysBefore: ReminderLeadDays | null,

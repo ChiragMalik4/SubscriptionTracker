@@ -4,11 +4,6 @@ import { type PaidPayment, type Payment, type PaymentStatus } from './payment.ty
 
 export const PAYMENT_STATUSES = ['paid', 'failed'] as const satisfies readonly PaymentStatus[];
 
-export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
-  paid: 'Paid',
-  failed: 'Failed',
-};
-
 export const PAYMENT_NOTE_MAX_LENGTH = 200;
 
 /** Only successful payments mean money moved. */
