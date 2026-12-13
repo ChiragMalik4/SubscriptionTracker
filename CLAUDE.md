@@ -591,9 +591,26 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
     from library manifests. Kept: `INTERNET` (exchange rates), `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED`
     (expo-notifications: reminders, rescheduled after reboot), `VIBRATE` (template). No exact-alarm permission.
     expo-notifications bundles `firebase-messaging` on Android even with `enableRemoteNotifications: false` (iOS
-    only); its permissions (expected `WAKE_LOCK`, `ACCESS_NETWORK_STATE`, `com.google.android.c2dm.permission.RECEIVE`)
-    are not visible in the generated config and must be checked in a built APK's merged manifest before deciding
-    whether to block `c2dm.RECEIVE`.
+    only).
+  - _Merged-manifest audit_ (completed on the preview APK; origins checked against the libraries' own manifests).
+    ✓ **Blocked permissions confirmed absent** from the merged manifest: `SYSTEM_ALERT_WINDOW`,
+    `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE` (`blockedPermissions` works as intended).
+    **Still present** — transitive permissions added by libraries, all install-time (no prompt):
+    - `WAKE_LOCK`, `ACCESS_NETWORK_STATE`, `com.google.android.c2dm.permission.RECEIVE`:
+      `com.google.firebase:firebase-messaging:25.0.1` (expo-notifications). For FCM push, which SubTrack doesn't use
+      (no push token requested, no `googleServicesFile`, Firebase never initialised); local reminders don't need them.
+    - `com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE`:
+      `com.android.installreferrer:installreferrer:2.2`, via `expo-application` (a dependency of expo-notifications).
+      Only for `getInstallReferrerAsync()`, never called.
+    - Launcher badge permissions (Samsung, Sony, HTC, Huawei, Oppo, ... — 20 in total): `me.leolin:ShortcutBadger:1.1.22`
+      (expo-notifications). Only for `setBadgeCountAsync()`, never called.
+    - `com.chiragmalik.subtrack.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`: `androidx.core:core`. **Must remain**: a
+      signature-level permission private to the app, which AndroidX uses to keep dynamically registered receivers
+      unexported on Android versions before 13 (`ContextCompat.registerReceiver(…, RECEIVER_NOT_EXPORTED)`).
+
+    All but the last are unused by SubTrack features. No configuration or dependency was changed and nothing was
+    blocked; blocking `c2dm.RECEIVE`, `WAKE_LOCK`, `ACCESS_NETWORK_STATE`, the referrer or the badge permissions is
+    possible but undecided, and would need reminders re-verified on a new preview build.
 - `expo-document-picker` (~58.0), `expo-file-system` (~58.0, the `File`/`Paths` API) and `expo-sharing` (~58.0,
   config plugin in `app.json`): backup import/export, used only by `features/settings/backupFiles.ts`.
   document-picker and sharing are native modules: the **development build must be rebuilt** to include them.
@@ -628,7 +645,8 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
 - [ ] **Phase 8 — Polish & release preparation** — implementation complete, except the deferred 8C; what is left is
       listed here and isn't the active work (that is Phase 9):
   - _Verified on device_: 8A, 8B, 8B.1 and 8D, and the phone checks of 8E on the preview APK.
-  - _Pending, required before sharing an APK publicly_: the merged-manifest inspection (8E).
+  - _Completed_: the merged-manifest inspection of the preview APK (8E, required before sharing an APK publicly; see
+    "Merged-manifest audit").
   - _Pending, optional_: a tablet/foldable run and an Auto Backup restore (8E).
   - _Deferred_: the accessibility pass (8C, with the 200% font scale and TalkBack checks), and Google Play preparation
     and submission (the manual part of step 7, and step 9). Nothing has been submitted to Play.
@@ -676,17 +694,17 @@ data: { version: 4, subscriptions, payments, removedSubscriptionIds } }` (each r
       payments stay visible in monthly Insights after the subscription is gone. Permanently deleting removes the
       subscription and all its payment records.
     - _Excluded_: no archive feature, no restoration, no archived-subscriptions screen.
-  - [ ] Phase 8E — Android release configuration — **implementation complete; preview APK tested on a phone; three
-        checks pending (one required before sharing an APK, two optional)**: version `1.0.0`, EAS `production` profile (app bundle, `autoIncrement`), Auto
+  - [ ] Phase 8E — Android release configuration — **implementation complete; preview APK tested on a phone; merged
+        manifest audited; two optional checks pending**: version `1.0.0`, EAS `production` profile (app bundle, `autoIncrement`), Auto
         Backup explicitly on, `SYSTEM_ALERT_WINDOW` and the storage permissions blocked, `Screen` content capped at
         720 dp (see "Android release config" and "Wide windows"). Device checks on the new preview APK completed and
         verified: ✓ existing phone layouts, ✓ subscription and payment history, ✓ backup export and import without the
         removed storage permissions, ✓ notification permissions and reminders, ✓ light and dark themes, and ✓ general
         app functionality after installing the new build. Pending, optional device checks: an Auto Backup
-        restore (`adb shell bmgr`), and a tablet/foldable run (centred content, rotation). Pending technical check,
-        required before sharing an APK publicly: the merged
-        manifest of the built APK, read with `aapt dump permissions` or the APK analyzer (blocked permissions gone,
-        Firebase permissions listed) — not inspected yet, so the Firebase permissions are unverified.
+        restore (`adb shell bmgr`), and a tablet/foldable run (centred content, rotation). ✓ Technical check
+        completed: the merged manifest of the preview APK — ✓ the blocked permissions confirmed absent, every
+        library-added permission traced to its dependency, only `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` needed;
+        nothing further blocked or changed (see "Merged-manifest audit").
 - [ ] **Phase 9 — Portfolio Readiness (active)** — present the project so that others can understand, run and try it:
       README, real screenshots and a demo, and repository presentation.
   - [x] Stage 1 — Settings cleanup and package housekeeping: the non-functional "Manage your account" row removed (accounts
@@ -731,8 +749,8 @@ Implementation order:
 4. ~~Small fixes: stale flag recomputation (12)~~ — done in Phase 8D. (Route-param guards (16) were done in Phase 8A.)
 5. ~~Test gaps (14)~~ — done in Phase 8D.
 6. ~~Android release config: version, Auto Backup decision, permissions review, tablet decision~~ — implemented in
-   Phase 8E (preview APK tested on a phone; remaining checks listed there; `c2dm.RECEIVE` decided after the
-   merged-manifest check).
+   Phase 8E (preview APK tested on a phone; merged manifest audited; optional checks listed there; blocking the
+   unused library permissions, `c2dm.RECEIVE` included, is undecided).
 7. ~~EAS `production` / submit profiles~~ — configured: build profile in Phase 8E, submit profile (Production track,
    draft). **Deferred**, not the next task: the service account key on EAS and the Play Console setup (see "Google Play
    submission"), then the first production build and submission.
